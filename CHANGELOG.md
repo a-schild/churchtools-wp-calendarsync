@@ -1,6 +1,14 @@
 # churchtools-wp-calendarsync changelog
 
 ## 2026-11-30
+- Release v1.6.1
+- **Bug fix (description formatting): line breaks now match what ChurchTools shows** — 1.6.0 turned every line end of the description into a line break, so text that ChurchTools shows on one line was split (e.g. a number and its text: "1" / "Begrüssung …"). A plain line end inside a paragraph is now a space, as in ChurchTools; a real line break (Shift+Enter in the ChurchTools editor) stays a line break, and an empty line stays an empty line. Existing events are corrected by the next sync
+- **Bug fix (flyers): new flyers could not be added to the media library** — the sync log showed `Error in uploading …pdf` / `Error in media wp upload` on every sync cycle and the event got no flyer link. The plugin passed the event month (`2026/12`) to WordPress as the attachment date, which WordPress rejects as "Invalid date." The month is now turned into a valid date; the flyer still lands in the uploads folder of the event's month and is imported by the next sync
+- **Improvement: a failed flyer upload now logs the reason reported by WordPress** instead of only "Error in uploading"
+- Flyer files are no longer stored with a doubled extension (`flyer.pdf.pdf`)
+- Clean-up hint: the failed attempts may have left an unused copy of the flyer in the uploads folder of the event's month (e.g. `wp-content/uploads/2026/12/<name>.pdf.pdf`). It is not referenced anywhere and can be deleted
+
+## 2026-11-30
 - Release v1.6.0
 - **New: the formatting of the ChurchTools description is taken over into WordPress** — the description editor in the ChurchTools calendar now offers headings 1–3, bullet and numbered lists, quotes and code blocks (plus bold/italic/links). ChurchTools delivers this as Markdown, which so far appeared literally on the event page (e.g. `**Traktanden**`). The sync now converts it to HTML. Existing events are corrected by the next sync; line breaks, HTML in older descriptions and the `#LINK:…:#` / `#FLYER:…:#` markers keep working as before
 - New dependency `erusev/parsedown` 1.8.0 (Markdown parser)

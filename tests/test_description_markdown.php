@@ -41,16 +41,21 @@ check('code block', "```\n<b>x</b> **y**\n```", ['<pre><code>', '&lt;b&gt;x&lt;/
 check('bold / italic', "**fett** und *kursiv* und _kursiv2_", ['<strong>fett</strong>', '<em>kursiv</em>', '<em>kursiv2</em>']);
 check('markdown link', "[Budget](https://example.org/b.pdf)", ['<a href="https://example.org/b.pdf">Budget</a>']);
 
-// Real description from the reporting site (shown literally before this change)
-$real = "**Einladung zur ordentlichen Kirchgemeindeversammlung**\n\nMontag, 30.11.2026, 19.00 Uhr\n\n**Traktanden**\n1\nBegrüssung durch Co-Präsidium\n\n2\n&#x20;Budget 2027 (s. Link) / Finanzplan 2027-2031\n\nNidau, Oktober 2026\nKirchgemeinderat Nidau";
+// Real description exactly as delivered by the ChurchTools API (reporting site, 2026-11-30)
+$real = "**Einladung zur ordentlichen Kirchgemeindeversammlung**\n\nMontag, 30.11.2026, 19.00 Uhr\n\n<br />\n\n**Traktanden**\\\n1\nBegrüssung durch Co-Präsidium\n\n2\n&#x20;Budget 2027 (s. Link) / Finanzplan 2027-2031\n\nNidau, Oktober 2026\nKirchgemeinderat Nidau";
 check('real description', $real, [
 	'<strong>Einladung zur ordentlichen Kirchgemeindeversammlung</strong>',
-	"<strong>Traktanden</strong><br />\n1<br />\nBegrüssung",
-	"Nidau, Oktober 2026<br />\nKirchgemeinderat Nidau",
-], ['**']);
+	"<strong>Traktanden</strong><br />\n1 Begrüssung", // line break after the title, number + text on one line
+	"<p>2 &#x20;Budget 2027",
+	'<p>&nbsp;</p>',                                    // the editor's empty line
+	"Nidau, Oktober 2026 Kirchgemeinderat Nidau",
+], ['**', '\\', "1<br", '<p><br']);
 
 // Behaviour that must not change for existing plain-text / HTML descriptions
-check('plain text line breaks', "Zeile 1\nZeile 2\n\nAbsatz 2", ["Zeile 1<br />\nZeile 2", '<p>Absatz 2</p>']);
+check('soft break is no line break', "Zeile 1\nZeile 2\n\nAbsatz 2", ["Zeile 1 Zeile 2", "</p>\n<p>Absatz 2</p>"], ['<br']);
+check('code block keeps its lines', "```\nZeile 1\nZeile 2\n```", ["Zeile 1\nZeile 2"]);
+check('list keeps its lines', "- Brot\n- Wein\n\nText", ["<ul>\n<li>Brot</li>\n<li>Wein</li>\n</ul>\n<p>Text</p>"]);
+check('hard break two spaces', "Zeile 1  \nZeile 2", ["Zeile 1<br />\nZeile 2"]);
 check('hard break backslash', "Zeile 1\\\nZeile 2", ["Zeile 1<br />\nZeile 2"], ['\\']);
 check('raw html kept', 'Text <strong>fett</strong> <a href="https://example.org">Link</a>', ['<strong>fett</strong>', '<a href="https://example.org">Link</a>']);
 check('hashtag is no heading', "#Gottesdienst am Sonntag", ['#Gottesdienst'], ['<h1>']);

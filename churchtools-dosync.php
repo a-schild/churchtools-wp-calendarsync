@@ -1268,7 +1268,8 @@ function logError(string $message): void {
  * @param string|null $title Override the default post_title
  * @param string|null $content Override the default post_content
  * @param string|null $alt Override the default alt text
- * @param string|null $postDate Event date to prevent duplicates (Y/m format)
+ * @param string|null $postDate Event month ("Y/m") or a MySQL date; decides the uploads
+ *                              year/month folder and becomes the attachment date
  * @return int|false Attachment ID or false on failure
  */
 function uploadFromLocalFile(
@@ -1336,7 +1337,7 @@ function uploadFromLocalFile(
 	
 	// Upload by "sideloading": "the same way as an uploaded file is handled by media_handle_upload"
 	$args = array(
-		'name' => "$fileName.$extension",
+		'name' => pathinfo($fileName, PATHINFO_FILENAME) . '.' . $extension,
 		'tmp_name' => $tmpFile,
 	);
 	
@@ -1349,7 +1350,16 @@ function uploadFromLocalFile(
         $post_data['post_content'] = $content;
     }
     if ($postDate) {
-        $post_data['post_date'] = $postDate;
+        // WordPress uses post_date for the uploads year/month folder AND validates it
+        // as the attachment's date: a bare "Y/m" is rejected with "Invalid date."
+        // after the file was already moved, so turn it into a full date first.
+        if (preg_match('#^(\d{4})[/-](\d{1,2})$#', $postDate, $m) && checkdate((int) $m[2], 1, (int) $m[1])) {
+            $post_data['post_date'] = sprintf('%04d-%02d-01 00:00:00', $m[1], $m[2]);
+        } elseif (preg_match('/^\d{4}-\d{1,2}-\d{1,2}/', $postDate)) {
+            $post_data['post_date'] = $postDate;
+        } else {
+            logError("Ignoring invalid upload date '" . $postDate . "' for " . $tmpFile);
+        }
     }
 
     // Do the upload
@@ -1360,7 +1370,8 @@ function uploadFromLocalFile(
 	
 	// Error uploading
 	if (is_wp_error($attachment_id)) {
-        logError("Error in uploading " . $tmpFile);
+        logError("Error in uploading " . $tmpFile . ": " . $attachment_id->get_error_message()
+            . " (" . $attachment_id->get_error_code() . ")");
         return false;
     }
 
