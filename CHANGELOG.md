@@ -2,6 +2,7 @@
 
 ## 2026-11-30
 - Release v1.6.1
+- **Bug fix (description formatting): line breaks now match what ChurchTools shows** — 1.6.0 turned every line end of the description into a line break, so text that ChurchTools shows on one line was split (e.g. a number and its text: "1" / "Begrüssung …"). A plain line end inside a paragraph is now a space, as in ChurchTools; a real line break (Shift+Enter in the ChurchTools editor) stays a line break, and an empty line stays an empty line. Existing events are corrected by the next sync
 - **Bug fix (flyers): new flyers could not be added to the media library** — the sync log showed `Error in uploading …pdf` / `Error in media wp upload` on every sync cycle and the event got no flyer link. The plugin passed the event month (`2026/12`) to WordPress as the attachment date, which WordPress rejects as "Invalid date." The month is now turned into a valid date; the flyer still lands in the uploads folder of the event's month and is imported by the next sync
 - **Improvement: a failed flyer upload now logs the reason reported by WordPress** instead of only "Error in uploading"
 - Flyer files are no longer stored with a doubled extension (`flyer.pdf.pdf`)

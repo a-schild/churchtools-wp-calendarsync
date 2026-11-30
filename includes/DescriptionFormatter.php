@@ -15,7 +15,11 @@ if (!function_exists('ctwpsync_description_to_html')) {
 	/**
 	 * Convert a ChurchTools description (Markdown) to HTML.
 	 *
-	 * - Single line breaks stay line breaks (as before, and as ChurchTools shows them).
+	 * - Line breaks follow Markdown, exactly as ChurchTools displays the text: a
+	 *   plain newline inside a paragraph is only a space ("1", newline, "Begrüssung" is
+	 *   shown as "1 Begrüssung"); a real line break is a backslash at the end of the line
+	 *   (what the ChurchTools editor writes for Shift+Enter) or two trailing spaces.
+	 * - A paragraph consisting only of "<br />" is the editor's empty line.
 	 * - Raw HTML in older descriptions passes through unchanged. The result is
 	 *   NOT sanitised: always run it through wp_kses_post() before saving.
 	 * - The plugin's own "#LINK:text:#" / "#FLYER:text:#" markers survive verbatim
@@ -51,17 +55,38 @@ if (!function_exists('ctwpsync_description_to_html')) {
 			$text
 		) ?? $text;
 
-		// CommonMark hard line break ("\" at the end of a line): every newline
-		// becomes a <br> below anyway, so just drop the backslash.
-		$text = preg_replace('/(?<!\\\\)\\\\\n/', "\n", $text) ?? $text;
+		// CommonMark hard line break ("\" at the end of a line), which Parsedown
+		// does not know: rewrite it to the two-trailing-spaces form it does.
+		$text = preg_replace('/(?<!\\\\)\\\\\n/', "  \n", $text) ?? $text;
+
+		// The editor writes an empty line as a paragraph containing only "<br />".
+		// Left as raw HTML it ends up as a stray "</p>" after WordPress' wpautop().
+		$text = preg_replace('/^[ \t]*<br\s*\/?>[ \t]*$/mi', '&nbsp;', $text) ?? $text;
 
 		$parser = new Parsedown();
-		$parser->setBreaksEnabled(true);
 		if (method_exists($parser, 'setStrictMode')) {
 			// "#Text" without a space is not a heading (e.g. hashtags)
 			$parser->setStrictMode(true);
 		}
 		$html = trim($parser->text($text));
+
+		// WordPress (wpautop, applied when the event is displayed) turns every newline
+		// left inside a paragraph into a <br />. Markdown soft breaks must stay a
+		// space, so join those lines here; newlines next to block tags and after a
+		// real <br /> are kept, and <pre> blocks are left untouched.
+		$blockTag = '</?(?:p|ul|ol|li|h[1-6]|blockquote|pre|hr|br|table|thead|tbody|tr|td|th|div)\b[^>]*>';
+		$parts = preg_split('#(<pre\b.*?</pre>)#si', $html, -1, PREG_SPLIT_DELIM_CAPTURE);
+		if (is_array($parts)) {
+			foreach ($parts as $i => $part) {
+				if ($i % 2 === 1) {
+					continue; // <pre>...</pre>
+				}
+				$part = preg_replace('#(' . $blockTag . ')\n#i', "$1\x01", $part) ?? $part;
+				$part = preg_replace('#\n(?=' . $blockTag . ')#i', "\x01", $part) ?? $part;
+				$parts[$i] = str_replace(["\n", "\x01"], [' ', "\n"], $part);
+			}
+			$html = implode('', $parts);
+		}
 
 		if ($markers) {
 			$html = strtr($html, $markers);
