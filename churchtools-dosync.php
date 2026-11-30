@@ -418,7 +418,10 @@ function processCalendarEntry(
 					$ctLink = "https://" . $ctLink;
 				}
 			}
-			$ctInfo = $ctCalEntry->getInformation() ?: '';
+			// ChurchTools delivers the description as Markdown (headings, lists,
+			// quotes, code blocks, bold/italic): convert it to HTML for Events Manager.
+			// Sanitised with wp_kses_post() below.
+			$ctInfo = ctwpsync_description_to_html($ctCalEntry->getInformation());
 			//When the link is set, attempt to embed it into the information text
 			if (!empty($ctLink)) {
 				logDebug("Found link to insert ".$ctLink);

@@ -14,6 +14,8 @@ https://de.wordpress.org/plugins/events-manager/
 - Assign categories based on source calendar
 - Event categories can be assigned via churchtool resources
 - The title, description and location are synced to wordpress
+- The formatting of the description (headings, lists, numbered lists, quotes,
+  code blocks, bold/italic, links) is taken over into wordpress
 - The image of the calendar entry is synced to wordpress
   or optionally just referenced to churchtool
 - Support for all-day events

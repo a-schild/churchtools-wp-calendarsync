@@ -1,5 +1,11 @@
 # churchtools-wp-calendarsync changelog
 
+## 2026-11-30
+- Release v1.6.0
+- **New: the formatting of the ChurchTools description is taken over into WordPress** — the description editor in the ChurchTools calendar now offers headings 1–3, bullet and numbered lists, quotes and code blocks (plus bold/italic/links). ChurchTools delivers this as Markdown, which so far appeared literally on the event page (e.g. `**Traktanden**`). The sync now converts it to HTML. Existing events are corrected by the next sync; line breaks, HTML in older descriptions and the `#LINK:…:#` / `#FLYER:…:#` markers keep working as before
+- New dependency `erusev/parsedown` 1.8.0 (Markdown parser)
+- Library updates: `guzzlehttp/guzzle` 7.15.5 → 7.17.0, `guzzlehttp/psr7` 2.13.1 → 2.13.6, `guzzlehttp/promises` 2.5.3 → 2.6.2, `monolog/monolog` 3.12.0 → 3.13.0, `symfony/deprecation-contracts` 3.7.1 → 3.8.1, `symfony/polyfill-php80` 1.37.0 → 1.43.0. No known security advisories (`composer audit` clean). The next major versions of the Guzzle packages and `doctrine/cache` remain blocked by the ChurchTools API library
+
 ## 2026-11-25
 - Release v1.5.5
 - **Bug fix (logging): the ChurchTools library log file is now really off unless `CTWPSYNC_DEBUG` is set** — since 1.3.4 the plugin was meant to write `churchtools-api.log` / `churchtools-api-warning.log` into its `vendor` directory only in debug mode, but the library enables that log by default and it was never switched off (PR #26, @JonFStr). It is now disabled for the sync and for the settings-page buttons ("Validate Connection", "Load Calendars", "Load Resource Types") alike

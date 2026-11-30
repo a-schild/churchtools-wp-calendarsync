@@ -19,6 +19,7 @@
     ],
     "require": {
         "php": "^8.2",
-        "5pm-hdh/churchtools-api": "dev-appointment-tag-support"
+        "5pm-hdh/churchtools-api": "dev-appointment-tag-support",
+        "erusev/parsedown": "^1.8"
     }
 }
