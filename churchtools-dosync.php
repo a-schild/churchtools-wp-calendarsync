@@ -808,15 +808,25 @@ function getCreateLocation(?Address $appointmentAddress): ?int {
          
          $emLocations= EM_Locations::get();
          $matchedLocation= null;
+         // The address comes from ChurchTools (untrusted) and Events Manager prints
+         // location fields as HTML, so everything written to a location is reduced
+         // to plain text (sanitize_text_field) to prevent stored XSS. Locations are
+         // therefore compared against the sanitised value too; the raw comparison
+         // keeps matching locations stored by earlier versions.
+         $sameText= static function ($ctValue, $emValue): bool {
+             $ctValue= (string) $ctValue;
+             $emValue= (string) $emValue;
+             return $ctValue == $emValue || sanitize_text_field($ctValue) == $emValue;
+         };
          foreach ($emLocations as $key => $emLocation) {
              // Use the full property names: Events Manager only maps a few short
              // names (name, id, slug, ...). "->town" / "->postcode" are not among
              // them and always read as null, so a location with a town or postcode
              // was never matched and a duplicate was created instead.
-             if ($meetingAt == $emLocation->location_name &&
-                 $appointmentAddress->getCity() == $emLocation->location_town &&
-                 $appointmentAddress->getZip() == $emLocation->location_postcode &&
-                 $appointmentAddress->getCountry() == $emLocation->location_country
+             if ($sameText($meetingAt, $emLocation->location_name) &&
+                 $sameText($appointmentAddress->getCity(), $emLocation->location_town) &&
+                 $sameText($appointmentAddress->getZip(), $emLocation->location_postcode) &&
+                 $sameText($appointmentAddress->getCountry(), $emLocation->location_country)
                  ) {
                     // Several identical locations may exist (created by the bug
                     // above): always reuse the oldest one.
@@ -827,23 +837,69 @@ function getCreateLocation(?Address $appointmentAddress): ?int {
          }
          if ($matchedLocation != null) {
             logDebug("Location found: ".$meetingAt." ".$appointmentAddress->getZip()." ".$appointmentAddress->getCity()." ".$appointmentAddress->getCountry());
+            ctwpsync_fill_location_street($matchedLocation, $appointmentAddress->getStreet());
             return $matchedLocation->id;
          } else {
              logInfo("Creating new location for ".$meetingAt." ".$appointmentAddress->getZip()." ".$appointmentAddress->getCity()." ".$appointmentAddress->getCountry());
              // Create new location
              $newLocation= new EM_Location();
-             $newLocation->name= $meetingAt;
-             $newLocation->location_address= $appointmentAddress->getStreet();
-             $newLocation->location_town= $appointmentAddress->getCity();
-             $newLocation->location_postcode= $appointmentAddress->getZip();
-             $newLocation->location_state= $appointmentAddress->getDistrict();
-             $newLocation->location_country= $appointmentAddress->getCountry();
-             $newLocation->location_latitude= $appointmentAddress->getLatitude();
-             $newLocation->location_longitude= $appointmentAddress->getLongitude();
+             // Plain text only, see the note at $sameText above
+             $newLocation->name= sanitize_text_field((string) $meetingAt);
+             $newLocation->location_address= sanitize_text_field((string) $appointmentAddress->getStreet());
+             $newLocation->location_town= sanitize_text_field((string) $appointmentAddress->getCity());
+             $newLocation->location_postcode= sanitize_text_field((string) $appointmentAddress->getZip());
+             $newLocation->location_state= sanitize_text_field((string) $appointmentAddress->getDistrict());
+             $newLocation->location_country= sanitize_text_field((string) $appointmentAddress->getCountry());
+             $latitude= $appointmentAddress->getLatitude();
+             $longitude= $appointmentAddress->getLongitude();
+             $newLocation->location_latitude= is_numeric($latitude) ? (float) $latitude : null;
+             $newLocation->location_longitude= is_numeric($longitude) ? (float) $longitude : null;
              $newLocation->save();
              return $newLocation->id;
          }
      }
+}
+
+/**
+ * Fill in the street of an existing location that has none.
+ *
+ * Up to 1.6.1 the sync dropped the street of every location it created. Such a
+ * location gets the street of the ChurchTools address once it is matched again.
+ * A street that is already set (by the sync or by an editor) is never changed.
+ *
+ * Only the address is written, directly to the two places Events Manager keeps it
+ * (its locations table and the "_location_address" post meta). EM_Location::save()
+ * / save_meta() are deliberately not used: they rewrite the whole location, can
+ * change its publish status and delete custom attributes that were not loaded.
+ *
+ * @param EM_Location $location The matched location
+ * @param string|null $street   Street of the ChurchTools address
+ */
+function ctwpsync_fill_location_street($location, ?string $street): void {
+	global $wpdb;
+	// Untrusted text from ChurchTools, printed as HTML by Events Manager: plain text only
+	$street = sanitize_text_field((string) $street);
+	$locationId = (int) $location->location_id;
+	if ($street === '' || $locationId <= 0 || trim((string) $location->location_address) !== '') {
+		return;
+	}
+	$updated = $wpdb->update(
+		EM_LOCATIONS_TABLE,
+		array('location_address' => $street),
+		array('location_id' => $locationId),
+		array('%s'),
+		array('%d')
+	);
+	if ($updated === false) {
+		logError("Could not set the street of location " . $locationId . ": " . $wpdb->last_error);
+		return;
+	}
+	if (!empty($location->post_id)) {
+		update_post_meta((int) $location->post_id, '_location_address', $street);
+	}
+	$location->location_address = $street;
+	wp_cache_delete($locationId, 'em_locations');
+	logInfo("Filled in the missing street of location " . $locationId . " (" . $location->location_name . "): " . $street);
 }
 
 /**

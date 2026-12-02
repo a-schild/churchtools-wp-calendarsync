@@ -126,7 +126,12 @@ Two migrations run automatically in `ctwpsync_migrate_settings()` (priority 5 on
 
 - **Flyer download:** never use the library's `File::downloadToPath()` — it writes `<path>/<name>` with the unsanitised CT file name (path traversal). Use `downloadFlyerToMediaLibrary()` (`churchtools-dosync.php`): `requestFileContent()` → sanitised name in a random temp dir → `uploadFromLocalFile()` → temp cleaned up.
 - **Saved API token:** the AJAX helpers (`validate_connection`, `get_calendars`, `get_resource_types`) and `save_ctwpsync_settings()` only reuse the saved token when the URL matches the saved one (`ctwpsync_urls_match()`).
+- **Location fields:** the CT address is untrusted and Events Manager prints location fields as HTML. `getCreateLocation()` and `ctwpsync_fill_location_street()` pass every text field through `sanitize_text_field()` before writing (coordinates must be numeric). Matching compares the raw **and** the sanitised CT value (`$sameText`) so sanitised locations are found again instead of duplicated.
 - **SSRF:** `ctwpsync_is_valid_remote_url()` requires http(s) and a host resolving only to public IPs (`ctwpsync_resolve_host()`); opt-out for self-hosted LAN servers via `CTWPSYNC_ALLOW_PRIVATE_URLS` / filter `ctwpsync_allow_private_urls`. Applied to the AJAX endpoints and to saving a **changed** URL (an unchanged saved URL is not re-checked).
+
+### Locations
+
+`getCreateLocation()` (`churchtools-dosync.php`) matches a CT address to an existing EM location by name + town + postcode + country (street is **not** part of the match) and reuses the lowest id; otherwise it creates one. Always use the full `location_*` property names on `EM_Location` — EM only maps a few short names (`name`, `id`, `slug`, `status`, `owner`); anything else (`->town`, `->postcode`, `->location_street`) silently reads `null` / is dropped. A matched location with an empty street gets the CT street via `ctwpsync_fill_location_street()`, which writes only `location_address` directly (EM locations table + `_location_address` post meta, then clears the `em_locations` object cache). Don't use `EM_Location::save()`/`save_meta()` there: they rewrite the whole location, may flip its publish status, and `save_meta()` deletes custom attributes not loaded on objects coming from `EM_Locations::get()`.
 
 ### Description formatting (Markdown)
 
