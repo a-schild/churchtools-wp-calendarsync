@@ -809,13 +809,20 @@ function getCreateLocation(?Address $appointmentAddress): ?int {
          $emLocations= EM_Locations::get();
          $matchedLocation= null;
          foreach ($emLocations as $key => $emLocation) {
-             if ($meetingAt == $emLocation->name && 
-                 $appointmentAddress->getCity() == $emLocation->town && 
-                 $appointmentAddress->getZip() == $emLocation->postcode &&
+             // Use the full property names: Events Manager only maps a few short
+             // names (name, id, slug, ...). "->town" / "->postcode" are not among
+             // them and always read as null, so a location with a town or postcode
+             // was never matched and a duplicate was created instead.
+             if ($meetingAt == $emLocation->location_name &&
+                 $appointmentAddress->getCity() == $emLocation->location_town &&
+                 $appointmentAddress->getZip() == $emLocation->location_postcode &&
                  $appointmentAddress->getCountry() == $emLocation->location_country
                  ) {
-                    $matchedLocation= $emLocation;
-                    break;
+                    // Several identical locations may exist (created by the bug
+                    // above): always reuse the oldest one.
+                    if ($matchedLocation === null || (int) $emLocation->location_id < (int) $matchedLocation->location_id) {
+                        $matchedLocation= $emLocation;
+                    }
              }
          }
          if ($matchedLocation != null) {
