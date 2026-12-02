@@ -1,6 +1,8 @@
 # churchtools-wp-calendarsync changelog
 
 ## 2026-12-02
+- Release v1.6.2
+- **Bug fix (locations): new locations now get their street** — the street of a ChurchTools address was written to a field Events Manager does not have and was silently dropped, so new locations had no street (empty address line, route links without street). Locations created by earlier versions keep their empty street until it is entered once under Events → Locations (PR #30, @danmo24)
 - **Bug fix (locations): existing locations are reused again instead of being created anew** — the sync compared the town and postcode of a ChurchTools address against fields that current Events Manager versions do not provide, so a location with a town or postcode was never recognised and a duplicate was created instead. Matching now works; if several identical locations exist, the oldest one is used. Events are re-pointed to it by the next sync. Duplicate locations created earlier are not deleted — unused ones can be removed under Events → Locations
 
 ## 2026-11-30
