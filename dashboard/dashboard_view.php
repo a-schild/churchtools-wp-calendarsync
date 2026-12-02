@@ -184,6 +184,23 @@
 		<span id="ctwpsync_flyer_message" style="margin-left: 10px;"></span>
 	</p>
 	<pre id="ctwpsync_flyer_result" style="display:none; max-height: 240px; overflow: auto; background: #f6f7f7; color: #1e1e1e; padding: 10px; border: 1px solid #ccc; font-family: Consolas, Menlo, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-word;"></pre>
+
+	<h3>Duplicate locations</h3>
+	<p class="description">
+		Up to version 1.6.1 the sync did not recognise a location it had already created and added
+		the same location again. Use <strong>Scan</strong> to see how many duplicates exist, then
+		<strong>Clean up</strong> to move all events to the oldest copy and put the other copies into
+		the trash (Events → Locations → Trash, from where they can be restored). Locations count as
+		duplicates when name, town, postcode and country are the same. Copies with different streets,
+		with their own description or image, or whose id is used in a shortcode are left alone.
+		An empty street, state or map position of the kept location is completed from its copies.
+	</p>
+	<p>
+		<button type="button" id="ctwpsync_location_scan" class="button">Scan locations</button>
+		<button type="button" id="ctwpsync_location_run" class="button">Clean up duplicate locations</button>
+		<span id="ctwpsync_location_message" style="margin-left: 10px;"></span>
+	</p>
+	<pre id="ctwpsync_location_result" style="display:none; max-height: 240px; overflow: auto; background: #f6f7f7; color: #1e1e1e; padding: 10px; border: 1px solid #ccc; font-family: Consolas, Menlo, monospace; font-size: 12px; white-space: pre-wrap; word-break: break-word;"></pre>
 		</div><!-- /tools -->
 
 		<div class="ctwpsync-tab-panel" id="ctwpsync-tab-logs" data-tab="logs">
@@ -704,6 +721,9 @@ jQuery(document).ready(function($) {
 		var $out = $(cfg.out);
 		var MAX_BATCHES = 500; // hard stop so a runaway can't loop forever
 		var totals = { deleted: 0, repointed: 0, rewritten: 0, skipped: 0, batches: 0 };
+		var deletedKey = cfg.deletedKey || 'attachments_deleted'; // response field counting removed items
+		var noun = cfg.noun || 'duplicate attachment(s)';
+		var verb = cfg.verb || 'Deleted';
 
 		$(cfg.buttons).prop('disabled', true);
 
@@ -711,7 +731,7 @@ jQuery(document).ready(function($) {
 			var lines = [ d.dry_run ? 'Scan (no changes made):' : (done ? 'Cleanup complete:' : 'Cleanup in progress…') ];
 			cfg.fields.forEach(function(f) {
 				var val = d[f.key];
-				if (!d.dry_run && f.key === 'attachments_deleted') { val = totals.deleted; }
+				if (!d.dry_run && f.key === deletedKey)            { val = totals.deleted; }
 				if (!d.dry_run && f.key === 'events_repointed')    { val = totals.repointed; }
 				if (!d.dry_run && f.key === 'events_rewritten')    { val = totals.rewritten; }
 				if (typeof val !== 'undefined') {
@@ -728,7 +748,7 @@ jQuery(document).ready(function($) {
 		}
 
 		function batch() {
-			$msg.text(confirm ? ('Cleaning up… ' + totals.deleted + ' deleted so far') : 'Scanning…').css('color', '');
+			$msg.text(confirm ? ('Cleaning up… ' + totals.deleted + ' done so far') : 'Scanning…').css('color', '');
 			$.post(ajaxurl, { action: cfg.action, nonce: nonce, confirm: confirm ? '1' : '0' }, function(response) {
 				if (!response.success) {
 					$msg.text('Failed: ' + (response.data || 'unknown error')).css('color', 'red');
@@ -738,7 +758,7 @@ jQuery(document).ready(function($) {
 				var d = response.data;
 				totals.batches++;
 				if (!d.dry_run) {
-					totals.deleted   += (d.attachments_deleted || 0);
+					totals.deleted   += (d[deletedKey] || 0);
 					totals.repointed += (d.events_repointed || 0);
 					totals.rewritten += (d.events_rewritten || 0);
 					totals.skipped    = (d.skipped || 0);
@@ -757,7 +777,7 @@ jQuery(document).ready(function($) {
 					$msg.text(found ? 'Found duplicates — click the clean-up button to fix.' : 'No duplicates found.')
 						.css('color', found ? '#b26a00' : 'green');
 				} else {
-					$msg.text('Done. Deleted ' + totals.deleted + ' duplicate attachment(s) in ' + totals.batches + ' batch(es).').css('color', 'green');
+					$msg.text('Done. ' + verb + ' ' + totals.deleted + ' ' + noun + ' in ' + totals.batches + ' batch(es).').css('color', 'green');
 				}
 				$(cfg.buttons).prop('disabled', false);
 			}).fail(function() {
@@ -803,6 +823,31 @@ jQuery(document).ready(function($) {
 			return;
 		}
 		runDedupe(imageDedupeCfg, true);
+	});
+
+	var locationDedupeCfg = {
+		action: 'ctwpsync_dedupe_locations',
+		msg: '#ctwpsync_location_message',
+		out: '#ctwpsync_location_result',
+		buttons: '#ctwpsync_location_scan, #ctwpsync_location_run',
+		deletedKey: 'locations_removed',
+		noun: 'duplicate location(s)',
+		verb: 'Moved to the trash:',
+		fields: [
+			{ key: 'locations', label: 'Locations checked' },
+			{ key: 'dupe_groups', label: 'Locations with duplicates' },
+			{ key: 'events_repointed', label: 'Events moved' },
+			{ key: 'locations_removed', label: 'Duplicates to the trash' },
+			{ key: 'fields_filled', label: 'Fields completed' },
+			{ key: 'skipped', label: 'Left alone (see notes)' }
+		]
+	};
+	$('#ctwpsync_location_scan').click(function() { runDedupe(locationDedupeCfg, false); });
+	$('#ctwpsync_location_run').click(function() {
+		if (!window.confirm('Merge duplicate locations? All events of a duplicate are moved to the oldest copy and the duplicates are put into the trash (Events → Locations → Trash), from where they can be restored. Restoring a location does not move its events back.')) {
+			return;
+		}
+		runDedupe(locationDedupeCfg, true);
 	});
 
 	$('#ctwpsync_flyer_scan').click(function() { runDedupe(flyerDedupeCfg, false); });

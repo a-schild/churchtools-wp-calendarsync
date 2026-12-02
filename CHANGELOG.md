@@ -1,6 +1,11 @@
 # churchtools-wp-calendarsync changelog
 
 ## 2026-12-02
+- **New: clean-up tool for duplicate locations** (settings page → Tools → "Duplicate locations") — up to 1.6.1 the sync added a location again instead of reusing it. **Scan locations** shows how many duplicates exist without changing anything; **Clean up duplicate locations** moves all events to the oldest copy and puts the other copies into the trash (Events → Locations → Trash), from where they can be restored. Locations count as duplicates when name, town, postcode and country are the same
+  - Left alone: copies with different streets (they may be different places), copies with their own description or image, and copies whose id is used in a shortcode. Each is listed in the result and in the sync log
+  - An empty street, state or map position of the kept location is completed from its copies
+
+## 2026-12-02
 - Release v1.6.3
 - **Improvement (locations): the missing street of existing locations is filled in automatically** — locations created up to 1.6.1 have no street. When the sync now recognises such a location and the ChurchTools address has a street, it is added; no manual editing under Events → Locations is needed. A street that is already set is never changed. Each filled-in street is noted in the sync log
 - **Security hardening (locations): location data from ChurchTools is stored as plain text** — name, street, town, postcode, state and country of a location are stripped of any HTML before they are saved, so markup entered in a ChurchTools address cannot end up as active HTML on the event page (stored XSS). Coordinates are only accepted as numbers

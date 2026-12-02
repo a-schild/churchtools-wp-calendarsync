@@ -29,6 +29,7 @@
 require_once plugin_dir_path(__FILE__) . 'includes/Logger.php';
 require_once plugin_dir_path(__FILE__) . 'includes/SyncConfig.php';
 require_once plugin_dir_path(__FILE__) . 'includes/DescriptionFormatter.php';
+require_once plugin_dir_path(__FILE__) . 'includes/LocationDedupe.php';
 
 /**
  * Check if Events Manager plugin is active
@@ -1485,6 +1486,222 @@ function ctwpsync_dedupe_flyers_callback(): void {
 	));
 	foreach ($stats['errors'] as $note) {
 		$logger->info('Flyer de-duplication note: ' . $note);
+	}
+
+	$stats['dry_run'] = $dryRun;
+	wp_send_json_success($stats);
+}
+
+/**
+ * Merge duplicate Events Manager locations (Tools tab "Duplicate locations").
+ *
+ * Up to 1.6.1 the sync created a new location instead of reusing an existing one.
+ * ctwpsync_plan_location_merge() (includes/LocationDedupe.php) decides which
+ * published locations are duplicates (same name + town + postcode + country, no
+ * conflicting streets, no own description/image); this function applies the plan:
+ *   - fills empty street / state / region / coordinates of the kept (oldest) location,
+ *   - re-points every event of a duplicate to the kept location (EM events table
+ *     and the event posts' `_location_id` meta),
+ *   - moves the duplicate to the trash (EM_Location::delete(), recoverable under
+ *     Events → Locations → Trash), never deletes it permanently.
+ * A duplicate whose id is still used in a shortcode in some post is left in place.
+ *
+ * @param bool $dryRun When true, report what would change but make no changes.
+ * @return array{locations:int,dupe_groups:int,events_repointed:int,locations_removed:int,fields_filled:int,skipped:int,errors:array<int,string>}
+ */
+function ctwpsync_dedupe_locations(bool $dryRun = true): array {
+	global $wpdb;
+	$stats = [
+		'locations'         => 0,
+		'dupe_groups'       => 0,
+		'events_repointed'  => 0,
+		'locations_removed' => 0,
+		'fields_filled'     => 0,
+		'skipped'           => 0,
+		'errors'            => [],
+	];
+
+	if (!function_exists('em_get_location') || !defined('EM_LOCATIONS_TABLE') || !defined('EM_EVENTS_TABLE')) {
+		$stats['errors'][] = 'Events Manager is not active.';
+		return $stats;
+	}
+	$locTable   = EM_LOCATIONS_TABLE;
+	$eventTable = EM_EVENTS_TABLE;
+
+	// Published locations of this site only; trashed/draft ones are not touched.
+	// (In a multisite network the locations table can hold other sites' rows.)
+	$blogFilter = is_multisite() ? $wpdb->prepare(' AND (l.blog_id = %d OR l.blog_id IS NULL)', get_current_blog_id()) : '';
+	$rows = $wpdb->get_results(
+		"SELECT l.location_id, l.post_id, l.location_name, l.location_address, l.location_town,
+		        l.location_state, l.location_postcode, l.location_region, l.location_country,
+		        l.location_latitude, l.location_longitude, p.post_content,
+		        (SELECT tm.meta_value FROM {$wpdb->postmeta} tm
+		          WHERE tm.post_id = p.ID AND tm.meta_key = '_thumbnail_id' LIMIT 1) AS thumbnail_id
+		   FROM `{$locTable}` l
+		   JOIN {$wpdb->posts} p ON p.ID = l.post_id AND p.post_status = 'publish'
+		  WHERE l.location_status = 1{$blogFilter}",
+		ARRAY_A
+	);
+	if (!$rows) {
+		return $stats;
+	}
+	$stats['locations'] = count($rows);
+	$postByLocation = [];
+	foreach ($rows as $row) {
+		$postByLocation[(int) $row['location_id']] = (int) $row['post_id'];
+	}
+
+	$plan = ctwpsync_plan_location_merge($rows);
+	$stats['skipped'] = (int) $plan['skipped'];
+	$stats['errors']  = $plan['notes'];
+
+	foreach ($plan['groups'] as $group) {
+		$keepId     = (int) $group['keep'];
+		$keepPostId = $postByLocation[$keepId] ?? 0;
+		$merged     = 0;
+
+		foreach ($group['merge'] as $dupeId) {
+			$dupeId = (int) $dupeId;
+
+			// Leave a duplicate alone if a shortcode somewhere still names its id,
+			// e.g. [events_list location="12"] or [location id="12"].
+			$refs = [];
+			$candidates = $wpdb->get_results($wpdb->prepare(
+				"SELECT ID, post_content FROM {$wpdb->posts}
+				  WHERE post_status NOT IN ('trash', 'auto-draft', 'inherit')
+				    AND post_content LIKE %s AND post_content LIKE %s",
+				'%location%', '%' . $wpdb->esc_like((string) $dupeId) . '%'
+			));
+			foreach ($candidates as $cand) {
+				if (preg_match('/\[[^\]]*\blocation(?:_id|s)?\s*=\s*["\']?[\d,\s]*\b' . $dupeId . '\b/i', $cand->post_content)
+					|| preg_match('/\[location\b[^\]]*\b(?:id|post_id)\s*=\s*["\']?' . $dupeId . '\b/i', $cand->post_content)) {
+					$refs[] = (int) $cand->ID;
+				}
+			}
+			if ($refs) {
+				$stats['skipped']++;
+				$stats['errors'][] = "{$group['name']}: location {$dupeId} left alone, a shortcode in post(s) " . implode(', ', $refs) . ' refers to it';
+				continue;
+			}
+
+			$eventRows = $wpdb->get_results($wpdb->prepare(
+				"SELECT event_id, post_id FROM `{$eventTable}` WHERE location_id = %d", $dupeId
+			));
+
+			if (!$dryRun) {
+				if ($eventRows) {
+					if ($wpdb->update($eventTable, ['location_id' => $keepId], ['location_id' => $dupeId], ['%d'], ['%d']) === false) {
+						$stats['errors'][] = "{$group['name']}: could not move the events of location {$dupeId}: " . $wpdb->last_error;
+						continue;
+					}
+					foreach ($eventRows as $er) {
+						if ((int) $er->post_id > 0) {
+							update_post_meta((int) $er->post_id, '_location_id', $keepId);
+							clean_post_cache((int) $er->post_id);
+						}
+						wp_cache_delete((int) $er->event_id, 'em_events');
+					}
+				}
+				$dupeLocation = em_get_location($dupeId);
+				if (!$dupeLocation || empty($dupeLocation->location_id) || !$dupeLocation->delete(false)) {
+					$stats['errors'][] = "{$group['name']}: events moved, but location {$dupeId} could not be moved to the trash";
+					$stats['events_repointed'] += count($eventRows);
+					continue;
+				}
+				// Events Manager marks a trashed location in its own table through a
+				// hook; make sure that happened, or the sync could match it again.
+				if ((int) $wpdb->get_var($wpdb->prepare("SELECT location_status FROM `{$locTable}` WHERE location_id = %d", $dupeId)) === 1) {
+					$wpdb->update($locTable, ['location_status' => -1], ['location_id' => $dupeId], ['%d'], ['%d']);
+				}
+				wp_cache_delete($dupeId, 'em_locations');
+			}
+			$stats['events_repointed'] += count($eventRows);
+			$stats['locations_removed']++;
+			$merged++;
+		}
+
+		if ($merged === 0) {
+			continue;
+		}
+		$stats['dupe_groups']++;
+
+		// Complete the kept location from the merged duplicates. Written directly
+		// (table + post meta): EM_Location::save() would rewrite the whole location.
+		foreach ($group['fill'] as $field => $value) {
+			if (in_array($field, ['location_latitude', 'location_longitude'], true)) {
+				$value  = (float) $value;
+				$format = '%f';
+			} else {
+				$value  = sanitize_text_field((string) $value);
+				$format = '%s';
+				if ($value === '') {
+					continue;
+				}
+			}
+			if (!$dryRun) {
+				if ($wpdb->update($locTable, [$field => $value], ['location_id' => $keepId], [$format], ['%d']) === false) {
+					$stats['errors'][] = "{$group['name']}: could not complete {$field} of location {$keepId}: " . $wpdb->last_error;
+					continue;
+				}
+				if ($keepPostId > 0) {
+					update_post_meta($keepPostId, '_' . $field, $value);
+				}
+			}
+			$stats['fields_filled']++;
+		}
+		if (!$dryRun) {
+			wp_cache_delete($keepId, 'em_locations');
+		}
+	}
+
+	return $stats;
+}
+
+/**
+ * AJAX: scan for (dry run) or perform the location de-duplication.
+ * Pass `confirm=1` to actually apply changes; otherwise it only reports.
+ */
+add_action('wp_ajax_ctwpsync_dedupe_locations', 'ctwpsync_dedupe_locations_callback');
+function ctwpsync_dedupe_locations_callback(): void {
+	if (!wp_verify_nonce($_POST['nonce'] ?? '', 'ctwpsync_validate')) {
+		wp_send_json_error('Security check failed');
+	}
+	if (!current_user_can('manage_options')) {
+		wp_send_json_error('Permission denied');
+	}
+	@set_time_limit(300);
+	ctwpsync_register_dedupe_fatal_logger('Location');
+	$dryRun = (($_POST['confirm'] ?? '') !== '1');
+	$logger = ctwpsync_get_logger();
+	$logger->info('Location de-duplication ' . ($dryRun ? 'scan' : 'cleanup') . ' starting');
+
+	// Capture stray notice/warning output so it can't corrupt the JSON response.
+	ob_start();
+	try {
+		$stats = ctwpsync_dedupe_locations($dryRun);
+	} catch (\Throwable $e) {
+		$noise = trim((string) ob_get_clean());
+		$logger->error('Location de-duplication failed: ' . $e->getMessage() . ' @ ' . $e->getFile() . ':' . $e->getLine());
+		if ($noise !== '') {
+			$logger->error('Location de-duplication output before failure: ' . mb_substr($noise, 0, 2000));
+		}
+		wp_send_json_error('De-duplication failed: ' . $e->getMessage());
+	}
+	$noise = trim((string) ob_get_clean());
+	if ($noise !== '') {
+		$logger->error('Location de-duplication produced unexpected output (suppressed to keep the response valid): ' . mb_substr($noise, 0, 2000));
+	}
+
+	$logger->info(sprintf(
+		'Location de-duplication %s: %d location(s) checked, %d duplicate set(s), %d event(s) %s, %d location(s) %s, %d field(s) completed, %d skipped',
+		$dryRun ? 'scan (dry run)' : 'cleanup',
+		$stats['locations'], $stats['dupe_groups'],
+		$stats['events_repointed'], $dryRun ? 'to move' : 'moved',
+		$stats['locations_removed'], $dryRun ? 'to trash' : 'moved to the trash',
+		$stats['fields_filled'], $stats['skipped']
+	));
+	foreach ($stats['errors'] as $note) {
+		$logger->info('Location de-duplication note: ' . $note);
 	}
 
 	$stats['dry_run'] = $dryRun;

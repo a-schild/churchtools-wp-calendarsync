@@ -28,6 +28,8 @@ https://de.wordpress.org/plugins/events-manager/
 - Writes a log file to a protected folder under wp-content/uploads;
   enable debug logging by defining the CTWPSYNC_DEBUG constant in wp-config.php
 - Embedd event link on bottom of text or replace #LINK:<text>:# with the link
+- Clean-up tools for duplicate images, flyers and locations left behind by
+  older versions (settings page, Tools tab)
 - Attach flyer from event files, link can be customized via #FLYER:Mehr infos im Flyer:#
 
 ### Room for improvement (and/or missing features)
