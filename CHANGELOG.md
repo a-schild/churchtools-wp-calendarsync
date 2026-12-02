@@ -1,5 +1,8 @@
 # churchtools-wp-calendarsync changelog
 
+## 2026-12-02
+- **Bug fix (locations): existing locations are reused again instead of being created anew** — the sync compared the town and postcode of a ChurchTools address against fields that current Events Manager versions do not provide, so a location with a town or postcode was never recognised and a duplicate was created instead. Matching now works; if several identical locations exist, the oldest one is used. Events are re-pointed to it by the next sync. Duplicate locations created earlier are not deleted — unused ones can be removed under Events → Locations
+
 ## 2026-11-30
 - Release v1.6.1
 - **Bug fix (description formatting): line breaks now match what ChurchTools shows** — 1.6.0 turned every line end of the description into a line break, so text that ChurchTools shows on one line was split (e.g. a number and its text: "1" / "Begrüssung …"). A plain line end inside a paragraph is now a space, as in ChurchTools; a real line break (Shift+Enter in the ChurchTools editor) stays a line break, and an empty line stays an empty line. Existing events are corrected by the next sync
