@@ -69,6 +69,7 @@ composer update
 | `includes/SyncConfig.php` | PHP 8.2 readonly class managing sync configuration. Handles de/serialization from WP options and POST data. |
 | `includes/Logger.php` | PHP 8.2 readonly class `SyncLogger` with `LogLevel` enum (DEBUG/INFO/ERROR). Logs to `wpcalsync.log` in plugin dir. |
 | `includes/DescriptionFormatter.php` | `ctwpsync_description_to_html()`: converts the ChurchTools Markdown description to HTML (see "Description formatting"). |
+| `includes/LocationDedupe.php` | `ctwpsync_plan_location_merge()`: pure planning logic of the duplicate-location clean-up (see "Locations"). |
 | `dashboard/dashboard_view.php` | Admin settings page UI (included from `ctwpsync_dashboard()`). Organised into five JS-switched tabs (Connection / Sync Options / Status / Tools / Logs) inside one `<form>`; a persistent bottom action bar holds Save + Sync Now. Form is `novalidate` (required fields may be on an inactive tab) with JS validation that jumps to the Connection tab on error; active tab persisted in `localStorage` (`ctwpsync_active_tab`). |
 
 ### Database
@@ -133,6 +134,8 @@ Two migrations run automatically in `ctwpsync_migrate_settings()` (priority 5 on
 ### Locations
 
 `getCreateLocation()` (`churchtools-dosync.php`) matches a CT address to an existing EM location by name + town + postcode + country (street is **not** part of the match) and reuses the lowest id; otherwise it creates one. Always use the full `location_*` property names on `EM_Location` — EM only maps a few short names (`name`, `id`, `slug`, `status`, `owner`); anything else (`->town`, `->postcode`, `->location_street`) silently reads `null` / is dropped. A matched location with an empty street gets the CT street via `ctwpsync_fill_location_street()`, which writes only `location_address` directly (EM locations table + `_location_address` post meta, then clears the `em_locations` object cache). Don't use `EM_Location::save()`/`save_meta()` there: they rewrite the whole location, may flip its publish status, and `save_meta()` deletes custom attributes not loaded on objects coming from `EM_Locations::get()`.
+
+**Duplicate-location clean-up** (Tools tab "Duplicate locations", AJAX `ctwpsync_dedupe_locations`, same nonce/`manage_options`/output-buffering pattern and JS `runDedupe()` as the image/flyer tools; `runDedupe` cfg takes `deletedKey`/`noun`/`verb`). The pure planning step `ctwpsync_plan_location_merge()` lives in `includes/LocationDedupe.php` (test: `php tests/test_location_dedupe.php`): duplicates = same normalised name + town + postcode + country among **published** locations; keep the lowest id; skip a whole set with more than one distinct non-empty street; skip a copy with its own `post_content` or thumbnail; fill the keeper's empty street/state/region/coordinates from merged copies. `ctwpsync_dedupe_locations()` (main file) applies it: skips copies whose id appears in a `location=`/`[location id=]` shortcode, re-points events (`EM_EVENTS_TABLE.location_id` + event post meta `_location_id` — note location posts carry a `_location_id` meta too, so only event post ids are updated), then **trashes** the copy via `EM_Location::delete(false)` (never force-deletes) and makes sure `location_status` is `-1`.
 
 ### Description formatting (Markdown)
 
