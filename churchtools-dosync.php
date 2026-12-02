@@ -827,6 +827,7 @@ function getCreateLocation(?Address $appointmentAddress): ?int {
          }
          if ($matchedLocation != null) {
             logDebug("Location found: ".$meetingAt." ".$appointmentAddress->getZip()." ".$appointmentAddress->getCity()." ".$appointmentAddress->getCountry());
+            ctwpsync_fill_location_street($matchedLocation, $appointmentAddress->getStreet());
             return $matchedLocation->id;
          } else {
              logInfo("Creating new location for ".$meetingAt." ".$appointmentAddress->getZip()." ".$appointmentAddress->getCity()." ".$appointmentAddress->getCountry());
@@ -844,6 +845,47 @@ function getCreateLocation(?Address $appointmentAddress): ?int {
              return $newLocation->id;
          }
      }
+}
+
+/**
+ * Fill in the street of an existing location that has none.
+ *
+ * Up to 1.6.1 the sync dropped the street of every location it created. Such a
+ * location gets the street of the ChurchTools address once it is matched again.
+ * A street that is already set (by the sync or by an editor) is never changed.
+ *
+ * Only the address is written, directly to the two places Events Manager keeps it
+ * (its locations table and the "_location_address" post meta). EM_Location::save()
+ * / save_meta() are deliberately not used: they rewrite the whole location, can
+ * change its publish status and delete custom attributes that were not loaded.
+ *
+ * @param EM_Location $location The matched location
+ * @param string|null $street   Street of the ChurchTools address
+ */
+function ctwpsync_fill_location_street($location, ?string $street): void {
+	global $wpdb;
+	$street = trim((string) $street);
+	$locationId = (int) $location->location_id;
+	if ($street === '' || $locationId <= 0 || trim((string) $location->location_address) !== '') {
+		return;
+	}
+	$updated = $wpdb->update(
+		EM_LOCATIONS_TABLE,
+		array('location_address' => $street),
+		array('location_id' => $locationId),
+		array('%s'),
+		array('%d')
+	);
+	if ($updated === false) {
+		logError("Could not set the street of location " . $locationId . ": " . $wpdb->last_error);
+		return;
+	}
+	if (!empty($location->post_id)) {
+		update_post_meta((int) $location->post_id, '_location_address', $street);
+	}
+	$location->location_address = $street;
+	wp_cache_delete($locationId, 'em_locations');
+	logInfo("Filled in the missing street of location " . $locationId . " (" . $location->location_name . "): " . $street);
 }
 
 /**
