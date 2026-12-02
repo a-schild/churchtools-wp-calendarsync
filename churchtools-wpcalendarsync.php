@@ -10,7 +10,7 @@
  * Plugin Name:       Churchtools WP Calendarsync
  * Plugin URI:        https://github.com/a-schild/churchtools-wp-calendarsync
  * Description:       Churchtools wordpress calendar sync to events manager, requires "Events Manager" plugin. The sync is scheduled every hour to update WP events from churchtool.
- * Version:           1.7.0
+ * Version:           1.7.1
  * Author:            André Schild
  * Author URI:        https://github.com/a-schild/churchtools-wp-calendarsync/
  * License:           GPLv2 or later
@@ -270,7 +270,7 @@ function ctwpsync_add_settings_link(array $links): array {
  * Start at version 1.0.0 and use SemVer - https://semver.org
  * Rename this for your plugin and update it as you release new versions.
  */
-define( 'CTWPSYNC_VERSION', '1.7.0' );
+define( 'CTWPSYNC_VERSION', '1.7.1' );
 
 function ctwpsync_setup_menu(): void {
 	add_options_page('ChurchTools Calendar Importer', 'ChurchTools Calsync', 'manage_options', 'churchtools-wpcalendarsync', 'ctwpsync_dashboard');
@@ -1506,12 +1506,25 @@ function ctwpsync_dedupe_flyers_callback(): void {
  *     Events → Locations → Trash), never deletes it permanently.
  * A duplicate whose id is still used in a shortcode in some post is left in place.
  *
- * @param bool $dryRun When true, report what would change but make no changes.
- * @return array{locations:int,dupe_groups:int,events_repointed:int,locations_removed:int,fields_filled:int,skipped:int,errors:array<int,string>}
+ * Clean-up work is time-boxed: after `$budgetSeconds` it stops and returns
+ * `more => true`; calling it again continues (trashed copies are no longer part of
+ * the plan), so a large clean-up cannot run into the host's or proxy's time limit.
+ * In batched runs `dupe_groups` counts the sets finished in that call.
+ *
+ * @param bool  $dryRun        When true, report what would change but make no changes.
+ * @param float $budgetSeconds Clean-up time budget per call (0 = unlimited).
+ * @return array{more:bool,locations:int,dupe_groups:int,events_repointed:int,locations_removed:int,fields_filled:int,skipped:int,errors:array<int,string>}
  */
-function ctwpsync_dedupe_locations(bool $dryRun = true): array {
+function ctwpsync_dedupe_locations(bool $dryRun = true, float $budgetSeconds = 45.0): array {
 	global $wpdb;
+	$startTime = microtime(true);
+	// The clean-up stops after $budgetSeconds and reports `more`; the dashboard then
+	// starts the next batch. A scan (dry run) is never cut short.
+	$budgetHit = static function () use ($dryRun, $budgetSeconds, $startTime): bool {
+		return !$dryRun && $budgetSeconds > 0 && (microtime(true) - $startTime) > $budgetSeconds;
+	};
 	$stats = [
+		'more'              => false,
 		'locations'         => 0,
 		'dupe_groups'       => 0,
 		'events_repointed'  => 0,
@@ -1560,8 +1573,49 @@ function ctwpsync_dedupe_locations(bool $dryRun = true): array {
 		$keepPostId = $postByLocation[$keepId] ?? 0;
 		$merged     = 0;
 
+		// (Every batch trashes at least one copy before the budget counts, so a slow
+		// start can never make the dashboard loop without progress.)
+		if ($stats['locations_removed'] > 0 && $budgetHit()) {
+			$stats['more'] = true;
+			break;
+		}
+
+		// Complete the kept location first, while the copies that hold the data are
+		// still there: a run that is cut short afterwards cannot lose it. Written
+		// directly (table + post meta): EM_Location::save() would rewrite the whole
+		// location.
+		foreach ($group['fill'] as $field => $value) {
+			if (in_array($field, ['location_latitude', 'location_longitude'], true)) {
+				$value  = (float) $value;
+				$format = '%f';
+			} else {
+				$value  = sanitize_text_field((string) $value);
+				$format = '%s';
+				if ($value === '') {
+					continue;
+				}
+			}
+			if (!$dryRun) {
+				if ($wpdb->update($locTable, [$field => $value], ['location_id' => $keepId], [$format], ['%d']) === false) {
+					$stats['errors'][] = "{$group['name']}: could not complete {$field} of location {$keepId}: " . $wpdb->last_error;
+					continue;
+				}
+				if ($keepPostId > 0) {
+					update_post_meta($keepPostId, '_' . $field, $value);
+				}
+			}
+			$stats['fields_filled']++;
+		}
+		if (!$dryRun && $group['fill']) {
+			wp_cache_delete($keepId, 'em_locations');
+		}
+
 		foreach ($group['merge'] as $dupeId) {
 			$dupeId = (int) $dupeId;
+			if ($stats['locations_removed'] > 0 && $budgetHit()) {
+				$stats['more'] = true;
+				break;
+			}
 
 			// Leave a duplicate alone if a shortcode somewhere still names its id,
 			// e.g. [events_list location="12"] or [location id="12"].
@@ -1620,38 +1674,18 @@ function ctwpsync_dedupe_locations(bool $dryRun = true): array {
 			$merged++;
 		}
 
-		if ($merged === 0) {
-			continue;
+		if ($stats['more']) {
+			break; // this set is finished (and counted) by a later batch
 		}
-		$stats['dupe_groups']++;
+		if ($merged > 0) {
+			$stats['dupe_groups']++;
+		}
+	}
 
-		// Complete the kept location from the merged duplicates. Written directly
-		// (table + post meta): EM_Location::save() would rewrite the whole location.
-		foreach ($group['fill'] as $field => $value) {
-			if (in_array($field, ['location_latitude', 'location_longitude'], true)) {
-				$value  = (float) $value;
-				$format = '%f';
-			} else {
-				$value  = sanitize_text_field((string) $value);
-				$format = '%s';
-				if ($value === '') {
-					continue;
-				}
-			}
-			if (!$dryRun) {
-				if ($wpdb->update($locTable, [$field => $value], ['location_id' => $keepId], [$format], ['%d']) === false) {
-					$stats['errors'][] = "{$group['name']}: could not complete {$field} of location {$keepId}: " . $wpdb->last_error;
-					continue;
-				}
-				if ($keepPostId > 0) {
-					update_post_meta($keepPostId, '_' . $field, $value);
-				}
-			}
-			$stats['fields_filled']++;
-		}
-		if (!$dryRun) {
-			wp_cache_delete($keepId, 'em_locations');
-		}
+	// A batch that could not trash anything must not ask for another one, or the
+	// dashboard would loop on copies that cannot be removed.
+	if ($stats['more'] && $stats['locations_removed'] === 0) {
+		$stats['more'] = false;
 	}
 
 	return $stats;

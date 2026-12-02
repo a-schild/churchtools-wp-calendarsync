@@ -721,6 +721,8 @@ jQuery(document).ready(function($) {
 		var $out = $(cfg.out);
 		var MAX_BATCHES = 500; // hard stop so a runaway can't loop forever
 		var totals = { deleted: 0, repointed: 0, rewritten: 0, skipped: 0, batches: 0 };
+		var sumKeys = cfg.sumKeys || []; // further response fields to add up over the batches
+		var sums = {};
 		var deletedKey = cfg.deletedKey || 'attachments_deleted'; // response field counting removed items
 		var noun = cfg.noun || 'duplicate attachment(s)';
 		var verb = cfg.verb || 'Deleted';
@@ -734,6 +736,7 @@ jQuery(document).ready(function($) {
 				if (!d.dry_run && f.key === deletedKey)            { val = totals.deleted; }
 				if (!d.dry_run && f.key === 'events_repointed')    { val = totals.repointed; }
 				if (!d.dry_run && f.key === 'events_rewritten')    { val = totals.rewritten; }
+				if (!d.dry_run && sumKeys.indexOf(f.key) !== -1)   { val = sums[f.key] || 0; }
 				if (typeof val !== 'undefined') {
 					var label = (f.label + '                              ').substring(0, 28);
 					lines.push('  ' + label + ': ' + val);
@@ -762,6 +765,7 @@ jQuery(document).ready(function($) {
 					totals.repointed += (d.events_repointed || 0);
 					totals.rewritten += (d.events_rewritten || 0);
 					totals.skipped    = (d.skipped || 0);
+					sumKeys.forEach(function(k) { sums[k] = (sums[k] || 0) + (d[k] || 0); });
 				}
 
 				var more = !d.dry_run && d.more && totals.batches < MAX_BATCHES;
@@ -781,7 +785,7 @@ jQuery(document).ready(function($) {
 				}
 				$(cfg.buttons).prop('disabled', false);
 			}).fail(function() {
-				$msg.text('Request failed' + (totals.batches > 0 ? ' after ' + totals.batches + ' batch(es) (' + totals.deleted + ' deleted). Click Clean up again to resume.' : '.')).css('color', 'red');
+				$msg.text('Request failed' + (totals.batches > 0 ? ' after ' + totals.batches + ' batch(es) (' + totals.deleted + ' done). Click Clean up again to resume.' : '.')).css('color', 'red');
 				$(cfg.buttons).prop('disabled', false);
 			});
 		}
@@ -831,6 +835,7 @@ jQuery(document).ready(function($) {
 		out: '#ctwpsync_location_result',
 		buttons: '#ctwpsync_location_scan, #ctwpsync_location_run',
 		deletedKey: 'locations_removed',
+		sumKeys: ['dupe_groups', 'fields_filled'],
 		noun: 'duplicate location(s)',
 		verb: 'Moved to the trash:',
 		fields: [

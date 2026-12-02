@@ -1,6 +1,11 @@
 # churchtools-wp-calendarsync changelog
 
 ## 2026-12-02
+- Release v1.7.1
+- **Improvement (duplicate locations tool): large clean-ups run in batches** — with many duplicates (over a thousand on one site) a single request could run into the server's time limit. The clean-up now works in short batches that continue automatically until everything is done, like the image clean-up. If it is interrupted anyway, click "Clean up duplicate locations" again to continue
+- The kept location is completed (street, state, map position) before its copies are moved to the trash, so an interrupted run cannot lose that information
+
+## 2026-12-02
 - Release v1.7.0
 - **New: clean-up tool for duplicate locations** (settings page → Tools → "Duplicate locations") — up to 1.6.1 the sync added a location again instead of reusing it. **Scan locations** shows how many duplicates exist without changing anything; **Clean up duplicate locations** moves all events to the oldest copy and puts the other copies into the trash (Events → Locations → Trash), from where they can be restored. Locations count as duplicates when name, town, postcode and country are the same
   - Left alone: copies with different streets (they may be different places), copies with their own description or image, and copies whose id is used in a shortcode. Each is listed in the result and in the sync log
