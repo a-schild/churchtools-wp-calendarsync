@@ -826,7 +826,7 @@ function getCreateLocation(?Address $appointmentAddress): ?int {
              // Create new location
              $newLocation= new EM_Location();
              $newLocation->name= $meetingAt;
-             $newLocation->location_street= $appointmentAddress->getStreet();
+             $newLocation->location_address= $appointmentAddress->getStreet();
              $newLocation->location_town= $appointmentAddress->getCity();
              $newLocation->location_postcode= $appointmentAddress->getZip();
              $newLocation->location_state= $appointmentAddress->getDistrict();
