@@ -2,6 +2,7 @@
 
 ## 2026-12-02
 - **Improvement (locations): the missing street of existing locations is filled in automatically** — locations created up to 1.6.1 have no street. When the sync now recognises such a location and the ChurchTools address has a street, it is added; no manual editing under Events → Locations is needed. A street that is already set is never changed. Each filled-in street is noted in the sync log
+- **Security hardening (locations): location data from ChurchTools is stored as plain text** — name, street, town, postcode, state and country of a location are stripped of any HTML before they are saved, so markup entered in a ChurchTools address cannot end up as active HTML on the event page (stored XSS). Coordinates are only accepted as numbers
 
 ## 2026-12-02
 - Release v1.6.2

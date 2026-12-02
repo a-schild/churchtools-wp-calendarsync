@@ -808,15 +808,25 @@ function getCreateLocation(?Address $appointmentAddress): ?int {
          
          $emLocations= EM_Locations::get();
          $matchedLocation= null;
+         // The address comes from ChurchTools (untrusted) and Events Manager prints
+         // location fields as HTML, so everything written to a location is reduced
+         // to plain text (sanitize_text_field) to prevent stored XSS. Locations are
+         // therefore compared against the sanitised value too; the raw comparison
+         // keeps matching locations stored by earlier versions.
+         $sameText= static function ($ctValue, $emValue): bool {
+             $ctValue= (string) $ctValue;
+             $emValue= (string) $emValue;
+             return $ctValue == $emValue || sanitize_text_field($ctValue) == $emValue;
+         };
          foreach ($emLocations as $key => $emLocation) {
              // Use the full property names: Events Manager only maps a few short
              // names (name, id, slug, ...). "->town" / "->postcode" are not among
              // them and always read as null, so a location with a town or postcode
              // was never matched and a duplicate was created instead.
-             if ($meetingAt == $emLocation->location_name &&
-                 $appointmentAddress->getCity() == $emLocation->location_town &&
-                 $appointmentAddress->getZip() == $emLocation->location_postcode &&
-                 $appointmentAddress->getCountry() == $emLocation->location_country
+             if ($sameText($meetingAt, $emLocation->location_name) &&
+                 $sameText($appointmentAddress->getCity(), $emLocation->location_town) &&
+                 $sameText($appointmentAddress->getZip(), $emLocation->location_postcode) &&
+                 $sameText($appointmentAddress->getCountry(), $emLocation->location_country)
                  ) {
                     // Several identical locations may exist (created by the bug
                     // above): always reuse the oldest one.
@@ -833,14 +843,17 @@ function getCreateLocation(?Address $appointmentAddress): ?int {
              logInfo("Creating new location for ".$meetingAt." ".$appointmentAddress->getZip()." ".$appointmentAddress->getCity()." ".$appointmentAddress->getCountry());
              // Create new location
              $newLocation= new EM_Location();
-             $newLocation->name= $meetingAt;
-             $newLocation->location_address= $appointmentAddress->getStreet();
-             $newLocation->location_town= $appointmentAddress->getCity();
-             $newLocation->location_postcode= $appointmentAddress->getZip();
-             $newLocation->location_state= $appointmentAddress->getDistrict();
-             $newLocation->location_country= $appointmentAddress->getCountry();
-             $newLocation->location_latitude= $appointmentAddress->getLatitude();
-             $newLocation->location_longitude= $appointmentAddress->getLongitude();
+             // Plain text only, see the note at $sameText above
+             $newLocation->name= sanitize_text_field((string) $meetingAt);
+             $newLocation->location_address= sanitize_text_field((string) $appointmentAddress->getStreet());
+             $newLocation->location_town= sanitize_text_field((string) $appointmentAddress->getCity());
+             $newLocation->location_postcode= sanitize_text_field((string) $appointmentAddress->getZip());
+             $newLocation->location_state= sanitize_text_field((string) $appointmentAddress->getDistrict());
+             $newLocation->location_country= sanitize_text_field((string) $appointmentAddress->getCountry());
+             $latitude= $appointmentAddress->getLatitude();
+             $longitude= $appointmentAddress->getLongitude();
+             $newLocation->location_latitude= is_numeric($latitude) ? (float) $latitude : null;
+             $newLocation->location_longitude= is_numeric($longitude) ? (float) $longitude : null;
              $newLocation->save();
              return $newLocation->id;
          }
@@ -864,7 +877,8 @@ function getCreateLocation(?Address $appointmentAddress): ?int {
  */
 function ctwpsync_fill_location_street($location, ?string $street): void {
 	global $wpdb;
-	$street = trim((string) $street);
+	// Untrusted text from ChurchTools, printed as HTML by Events Manager: plain text only
+	$street = sanitize_text_field((string) $street);
 	$locationId = (int) $location->location_id;
 	if ($street === '' || $locationId <= 0 || trim((string) $location->location_address) !== '') {
 		return;
