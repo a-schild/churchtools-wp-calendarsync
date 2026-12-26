@@ -1,5 +1,14 @@
 # churchtools-wp-calendarsync changelog
 
+## 2026-12-26
+- Release v1.8.0
+- **Improvement: far fewer requests to ChurchTools** — the sync asked ChurchTools for the details and the tags of every single appointment occurrence, in every sync cycle. A calendar with 500 occurrences caused over 1000 requests per sync, tens of thousands a day, and ChurchTools started to reject requests (HTTP 429). Appointments, linked events, resource bookings and tags now arrive with one single request. Please update, ChurchTools may otherwise lower the request limit of your installation
+- **Changed: flyers of events more than two weeks ahead are checked every 6 hours** instead of in every sync cycle, so a new or replaced flyer of such an event can take up to 6 hours to appear. "Sync Now" checks all of them immediately
+- **Improvement: when ChurchTools rejects requests because of its rate limit, the sync waits as long as ChurchTools asks for**, or 60 seconds if it gives no time. If the wait would be longer than two minutes, the sync stops and continues with the next cycle instead of asking again too early
+- An event keeps its flyer link if the files of the event cannot be read from ChurchTools at the moment
+- An unreadable answer from ChurchTools (e.g. a maintenance page) is now reported as a failed sync and no longer treated like an empty calendar
+- The plugin identifies itself to ChurchTools as `churchtools-wpcalendarsync/<version>`
+
 ## 2026-12-02
 - Release v1.7.1
 - **Improvement (duplicate locations tool): large clean-ups run in batches** — with many duplicates (over a thousand on one site) a single request could run into the server's time limit. The clean-up now works in short batches that continue automatically until everything is done, like the image clean-up. If it is interrupted anyway, click "Clean up duplicate locations" again to continue
