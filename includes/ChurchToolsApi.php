@@ -104,18 +104,21 @@ function ctwpsync_install_api_client(?callable $onFailure = null, ?callable $han
 }
 
 /**
- * Fetch all appointment occurrences of the calendars, including their linked event,
- * resource bookings and tags, with a single request.
+ * Fetch all appointment occurrences of the calendars, including their resource
+ * bookings and tags, with a single request.
  *
- * The library only offers this for tags; for event and bookings it needs one request
+ * The library only offers this for tags; for bookings it needs one request
  * per occurrence (CombinedAppointmentRequest), and Appointment::getTags() silently
  * sends another one per occurrence when the tags were not included. With hundreds of
  * occurrences per sync that added up to tens of thousands of requests a day.
  *
+ * The linked events are not requested here: "include[]=event" is documented, but a real
+ * server did not return any. See ctwpsync_fetch_events().
+ *
  * @param int[] $calendarIds
  * @param string $from Y-m-d
  * @param string $to Y-m-d
- * @param string[] $includes Subset of event, bookings, tags
+ * @param string[] $includes Subset of bookings, tags
  * @return array<int, array{appointment: \CTApi\Models\Calendars\Appointment\Appointment, combined: \CTApi\Models\Calendars\CombinedAppointment\CombinedAppointment}>
  */
 function ctwpsync_fetch_appointments(array $calendarIds, string $from, string $to, array $includes): array {
@@ -143,7 +146,7 @@ function ctwpsync_fetch_appointments(array $calendarIds, string $from, string $t
 		$appointment->setTags(empty($item['tags']) ? [] : \CTApi\Models\Common\Tag\Tag::createModelsFromArray($item['tags']));
 
 		$combined = \CTApi\Models\Calendars\CombinedAppointment\CombinedAppointment::createModelFromData(
-			['appointment' => $appointmentData] + array_filter(array_intersect_key($item, ['event' => 1, 'bookings' => 1]))
+			['appointment' => $appointmentData] + array_filter(array_intersect_key($item, ['bookings' => 1]))
 		);
 		$result[] = ['appointment' => $appointment, 'combined' => $combined];
 	}
@@ -151,57 +154,55 @@ function ctwpsync_fetch_appointments(array $calendarIds, string $from, string $t
 }
 
 /**
- * Remembers which flyer the ChurchTools events have, so that the files of an event are
- * not requested again in every sync cycle.
+ * Fetch all events (service planning) of a period with a single request and find the
+ * flyer of each: its first file with "flyer" in the name.
  *
- * Events around today are still checked every cycle, all others every 6 hours. Only the
- * CT file id is kept (null = event has no flyer).
+ * @param string $from Y-m-d
+ * @param string $to Y-m-d
+ * @param DateTimeZone $timezone Timezone of the site, for all-day appointments
+ * @return array<string, array{event: int, flyer: ?int}> By ctwpsync_occurrence_key(); flyer is the CT file id
  */
-final class CtwpsyncFlyerCache {
-	private const NEAR_PAST   = 86400;       // 1 day
-	private const NEAR_FUTURE = 14 * 86400;
-	private const MAX_AGE     = 6 * 3600;
+function ctwpsync_fetch_events(string $from, string $to, DateTimeZone $timezone): array {
+	$response = \CTApi\CTClient::getClient()->get('/api/events', [
+		'query' => [
+			// Appointments of several days that are already running started before $from
+			'from' => (new DateTimeImmutable($from))->modify('-31 days')->format('Y-m-d'),
+			// The end is midnight at the beginning of that day
+			'to'   => (new DateTimeImmutable($to))->modify('+1 day')->format('Y-m-d'),
+		],
+	]);
+	$body = \CTApi\Utils\CTResponseUtil::jsonToArray($response);
+	if (!isset($body['data']) || !is_array($body['data'])) {
+		throw new \CTApi\Exceptions\CTRequestException('ChurchTools returned an unexpected answer to the event request');
+	}
 
-	/** @var array<int, bool> Events of this run */
-	private array $seen = [];
-
-	/**
-	 * @param array<int, array{t: int, flyer: ?int}> $entries Stored entries by CT event id
-	 * @param int $now Current unix timestamp
-	 * @param bool $refresh Ignore the age of the entries and check every event ("Sync Now")
-	 */
-	public function __construct(private array $entries, private int $now, private bool $refresh = false) {}
-
-	/** Whether the files of the event have to be requested. */
-	public function needsCheck(int $eventId, int $eventStart): bool {
-		$this->seen[$eventId] = true;
-		if ($this->refresh || !isset($this->entries[$eventId])) {
-			return true;
+	$events = [];
+	foreach ($body['data'] as $event) {
+		if (empty($event['id']) || empty($event['appointmentId']) || empty($event['startDate'])) {
+			continue;
 		}
-		if ($eventStart >= $this->now - self::NEAR_PAST && $eventStart <= $this->now + self::NEAR_FUTURE) {
-			return true;
+		$flyerId = null;
+		foreach ($event['eventFiles'] ?? [] as $file) {
+			if (str_contains(strtolower((string) ($file['title'] ?? '')), 'flyer')) {
+				$flyerId = (int) ($file['domainIdentifier'] ?? 0) ?: null;
+				break;
+			}
 		}
-		return $this->now - (int) $this->entries[$eventId]['t'] >= self::MAX_AGE;
+		$entry = ['event' => (int) $event['id'], 'flyer' => $flyerId];
+		$events[ctwpsync_occurrence_key((int) $event['appointmentId'], $event['startDate'])] = $entry;
+		// An all-day appointment only has a date, its event may have a time
+		$start = new DateTimeImmutable($event['startDate']);
+		$day = $start->format('H:i:s') === '00:00:00' ? $start : $start->setTimezone($timezone);
+		$events[ctwpsync_occurrence_key((int) $event['appointmentId'], $day->format('Y-m-d'))] = $entry;
 	}
+	return $events;
+}
 
-	public function isKnown(int $eventId): bool {
-		return isset($this->entries[$eventId]);
-	}
-
-	public function flyerId(int $eventId): ?int {
-		return $this->entries[$eventId]['flyer'] ?? null;
-	}
-
-	public function store(int $eventId, ?int $flyerId): void {
-		$this->seen[$eventId] = true;
-		$this->entries[$eventId] = ['t' => $this->now, 'flyer' => $flyerId];
-	}
-
-	/**
-	 * @param bool $prune Drop events that did not occur in this run (after a complete run only)
-	 * @return array<int, array{t: int, flyer: ?int}>
-	 */
-	public function export(bool $prune): array {
-		return $prune ? array_intersect_key($this->entries, $this->seen) : $this->entries;
-	}
+/**
+ * Key that identifies one occurrence of an appointment.
+ *
+ * @param string $start Timestamp, or Y-m-d for an all-day appointment
+ */
+function ctwpsync_occurrence_key(int $appointmentId, string $start): string {
+	return $appointmentId . '|' . (strlen($start) === 10 ? $start : (new DateTimeImmutable($start))->getTimestamp());
 }

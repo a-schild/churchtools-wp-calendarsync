@@ -1,6 +1,11 @@
 # churchtools-wp-calendarsync changelog
 
 ## 2026-12-26
+- Release v1.8.1
+- **Bug fix (flyers): flyers are recognised again** — with 1.8.0 no event got its flyer, and events lost an existing flyer link, because ChurchTools does not deliver the linked events the way its documentation describes. Everyone using flyers should update from 1.8.0; the links are restored by the next sync, the files were not deleted
+- **Improvement: new and replaced flyers appear with the next sync again**, the 6-hour delay of 1.8.0 is gone. All events and their files now come with one additional request, so a sync usually needs two requests in total
+
+## 2026-12-26
 - Release v1.8.0
 - **Improvement: far fewer requests to ChurchTools** — the sync asked ChurchTools for the details and the tags of every single appointment occurrence, in every sync cycle. A calendar with 500 occurrences caused over 1000 requests per sync, tens of thousands a day, and ChurchTools started to reject requests (HTTP 429). Appointments, linked events, resource bookings and tags now arrive with one single request. Please update, ChurchTools may otherwise lower the request limit of your installation
 - **Changed: flyers of events more than two weeks ahead are checked every 6 hours** instead of in every sync cycle, so a new or replaced flyer of such an event can take up to 6 hours to appear. "Sync Now" checks all of them immediately
