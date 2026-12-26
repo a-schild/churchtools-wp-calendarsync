@@ -94,8 +94,6 @@ event manager, the church tool sync process will not touch these.
   in hierarchical way in wordpress
   - The sync process only looks at the category name for matching
 - The wp-cron job runs every 57 minutes
-  - Flyers of events more than two weeks ahead are only checked every 6 hours,
-    "Sync Now" checks all of them
   - If you wish to trigger it manually, you can install this plugin
     https://wordpress.org/plugins/wp-crontrol/
   - You can also see who is associated with the cron job, and will

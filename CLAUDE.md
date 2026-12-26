@@ -36,6 +36,7 @@ composer update
 
 | Version | Date       | Highlights |
 |---------|------------|------------|
+| 1.8.1   | 2026-12-26 | Bug fix (flyers): `include[]=event` on the appointment list returns nothing on a real server (documented, but 0 of 648), so 1.8.0 lost all flyers. Events + files now come from one `GET /api/events` (`ctwpsync_fetch_events()`); flyer cache removed |
 | 1.8.0   | 2026-12-26 | API load: ChurchTools complained about ~60,000 requests/day from one installation (one detail + one tag request per occurrence per cycle). Now a single list request with `include[]=event/bookings/tags` (`includes/ChurchToolsApi.php`), event files cached per CT event (`ctwpsync_event_flyers`), 429 waits `Retry-After` or 60 s, own user agent |
 | 1.7.1   | 2026-12-02 | Duplicate-location clean-up is time-boxed (`$budgetSeconds` 45 s, returns `more`, dashboard auto-continues; at least one copy is trashed per batch before the budget counts) and fills the kept location **before** trashing its copies. Reporting site had 1318 locations / 1059 duplicates. `runDedupe` cfg gained `sumKeys` |
 | 1.7.0   | 2026-12-02 | New: Tools tab "Duplicate locations" Scan/Clean up (`ctwpsync_dedupe_locations`, planning in `includes/LocationDedupe.php`): merges published locations with the same name + town + postcode + country into the oldest, re-points events, completes empty street/state/coordinates, **trashes** the copies; skips sets with differing streets, copies with own description/image or a shortcode reference |
@@ -72,7 +73,7 @@ composer update
 | `includes/SyncConfig.php` | PHP 8.2 readonly class managing sync configuration. Handles de/serialization from WP options and POST data. |
 | `includes/Logger.php` | PHP 8.2 readonly class `SyncLogger` with `LogLevel` enum (DEBUG/INFO/ERROR). Logs to `wpcalsync.log` in plugin dir. |
 | `includes/DescriptionFormatter.php` | `ctwpsync_description_to_html()`: converts the ChurchTools Markdown description to HTML (see "Description formatting"). |
-| `includes/ChurchToolsApi.php` | API client (user agent, timeouts, retries), `ctwpsync_fetch_appointments()`, `CtwpsyncFlyerCache` (see "API requests"). |
+| `includes/ChurchToolsApi.php` | API client (user agent, timeouts, retries), `ctwpsync_fetch_appointments()`, `ctwpsync_fetch_events()` (see "API requests"). |
 | `includes/LocationDedupe.php` | `ctwpsync_plan_location_merge()`: pure planning logic of the duplicate-location clean-up (see "Locations"). |
 | `dashboard/dashboard_view.php` | Admin settings page UI (included from `ctwpsync_dashboard()`). Organised into five JS-switched tabs (Connection / Sync Options / Status / Tools / Logs) inside one `<form>`; a persistent bottom action bar holds Save + Sync Now. Form is `novalidate` (required fields may be on an inactive tab) with JS validation that jumps to the Connection tab on error; active tab persisted in `localStorage` (`ctwpsync_active_tab`). |
 
@@ -126,8 +127,9 @@ Uses a fork of `5pm-hdh/churchtools-api` pinned to branch `appointment-tag-suppo
 
 ChurchTools monitors the request volume and may lower the rate limit of an installation that sends too many (December 2026). **Never add a request per appointment occurrence.**
 
-- `ctwpsync_fetch_appointments()` gets all occurrences with one `GET /api/calendars/appointments?include[]=…` (`event` always, `bookings` only with a resource type for categories, `tags` only with tag categories). It builds the library's `Appointment` / `CombinedAppointment` models from the raw items; don't use `CombinedAppointmentRequest` in the sync. `Appointment::getTags()` silently sends a request when no tags were set, so the function always calls `setTags()`.
-- Event files (flyer) have no include; `GET /api/files/service/{eventId}` is cached by `CtwpsyncFlyerCache` in the option `ctwpsync_event_flyers` (`{url, events: {ctEventId: {t, flyer}}}`): events from 1 day ago to 14 days ahead are checked every cycle, others every 6 h, all on "Sync Now". A known flyer that is not attached to the WP event is requested again. `GET /api/files/service` (all files of all events) exists but is untested.
+- `ctwpsync_fetch_appointments()` gets all occurrences with one `GET /api/calendars/appointments?include[]=…` (`bookings` only with a resource type for categories, `tags` only with tag categories). It builds the library's `Appointment` / `CombinedAppointment` models from the raw items; don't use `CombinedAppointmentRequest` in the sync. `Appointment::getTags()` silently sends a request when no tags were set, so the function always calls `setTags()`.
+- **Don't use `include[]=event`**: the spec documents it, but a real server returned no `event` for any of 648 occurrences that had 75 events. Verify API features against a real installation, not only against the spec.
+- Flyers: `ctwpsync_fetch_events()` gets all events of the period with one `GET /api/events?from&to` (`appointmentId`, `startDate`, `eventFiles`; verified: all 75 events matched an occurrence by appointment id + start time). `eventFiles[].domainIdentifier` is the CT file id. Only a flyer that is not attached yet needs `GET /api/files/service/{eventId}` for its download data. If the event list can't be read, existing flyers are kept.
 - Every use of the library must call `ctwpsync_install_api_client()` first (user agent, timeouts; retries only with the callback, i.e. in the sync). 429: waits `Retry-After` or 60 s, max 2 retries, gives up if more than 120 s are asked for; after giving up no more file requests are made in that run.
 - API spec: `https://<installation>/system/runtime/swagger/openapi.json` (50 MB). Test: `php tests/test_api_requests.php`.
 

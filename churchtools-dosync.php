@@ -166,9 +166,9 @@ try {
     $toDate = $config->getToDate();
     $resourcetype_for_categories = $config->resourceTypeForCategories;
     
-    // One request delivers all occurrences with everything the sync needs. Never fetch
+    // One request delivers all occurrences, a second one all events. Never fetch
     // details per occurrence: ChurchTools complained about the resulting load.
-    $includes = ['event']; // for the flyer
+    $includes = [];
     if ($resourcetype_for_categories > 0) {
         $includes[] = 'bookings';
     }
@@ -187,13 +187,18 @@ try {
     }
     logInfo("Found " . count($result) . " calendar entries");
 
-    // Known flyers per CT event; "Sync Now" checks the files of every event again.
-    $flyerCacheOption = get_option('ctwpsync_event_flyers');
-    $flyerCache = new CtwpsyncFlyerCache(
-        is_array($flyerCacheOption) && ($flyerCacheOption['url'] ?? '') === $config->url ? $flyerCacheOption['events'] : [],
-        time(),
-        doing_action('ctwpsync_single_sync_event')
-    );
+    // The events with their files, for the flyers. Without them the sync still works and
+    // keeps the flyers the events already have.
+    $ctEvents = null;
+    try {
+        $ctEvents = ctwpsync_fetch_events($fromDate, $toDate, wp_timezone());
+        logInfo("Found " . count(array_unique(array_column($ctEvents, 'event'))) . " linked events, "
+            . count(array_unique(array_filter(array_column($ctEvents, 'flyer')))) . " flyers");
+    } catch (\CTApi\Exceptions\CTRequestException $e) {
+        logError("Failed to fetch events from ChurchTools, keeping the existing flyers: " . $e->getMessage());
+    }
+    delete_option('ctwpsync_event_flyers'); // only used by 1.8.0
+
     foreach ($result as $entry) {
         // Refresh the execution-time budget per appointment. An entry can need
         // downloads (event files, flyer, image), and on
@@ -205,9 +210,8 @@ try {
         // sync keeps the guard held; if the host kills the process, heartbeats
         // stop and the lease expires ~600s later, releasing the guard.
         set_transient('churchtools_wpcalendarsync_in_progress', $inProgressMarker, 600);
-        processCalendarEntry($entry['appointment'], $entry['combined'], $calendars_categories_mapping, $resourcetype_for_categories, $config, $flyerCache, $rateLimited);
+        processCalendarEntry($entry['appointment'], $entry['combined'], $calendars_categories_mapping, $resourcetype_for_categories, $config, $ctEvents, $rateLimited);
     }
-    update_option('ctwpsync_event_flyers', ['url' => $config->url, 'events' => $flyerCache->export(true)], false);
     // Now we will have to handle all wp events which are no longer visible
     // from CT (Either deleted or moved in another calendar)
     // But don't remove old entries
@@ -235,10 +239,6 @@ try {
     $errorMessage = $e->getMessage();
     logError($errorMessage);
     $hasError = true;
-    if (isset($flyerCache)) {
-        // Keep what was already checked, so the next cycle does not request it again
-        update_option('ctwpsync_event_flyers', ['url' => $config->url, 'events' => $flyerCache->export(false)], false);
-    }
     delete_transient('churchtools_wpcalendarsync_in_progress');
     // Record the failure so the dashboard can warn after several failed cycles.
     // Only real sync failures reach this catch; missing-configuration cases bail
@@ -260,11 +260,11 @@ logInfo("End sync cycle"); // each log line is timestamped by the logger
  * Process a single calendar entry from ct and create or update wp event
  *
  * @param Appointment $ctCalEntry a CT calendar entry to be analyzed and processed
- * @param CombinedAppointment $combinedAppointment Linked event and resource bookings of the entry
+ * @param CombinedAppointment $combinedAppointment Resource bookings of the entry
  * @param array $calendars_categories_mapping Array with category for calendar mapping
  * @param int $resourcetype_for_categories Use this resource type for categories mapping
  * @param SyncConfig $config Sync configuration object
- * @param CtwpsyncFlyerCache $flyerCache Known flyers per CT event
+ * @param array|null $ctEvents Result of ctwpsync_fetch_events(), null if it could not be fetched
  * @param bool $rateLimited Set once ChurchTools refuses requests: no more file requests in this run
  */
 function processCalendarEntry(
@@ -273,7 +273,7 @@ function processCalendarEntry(
     array $calendars_categories_mapping,
     int $resourcetype_for_categories,
     SyncConfig $config,
-    CtwpsyncFlyerCache $flyerCache,
+    ?array $ctEvents,
     bool &$rateLimited
 ): void {
     $isRepeating = $ctCalEntry->getRepeatId() !== "0";
@@ -436,37 +436,31 @@ function processCalendarEntry(
 				return;
 			}
 			// Flyer: the first file of the linked CT event with "flyer" in its name
-			$ctEventId= (int) $combinedAppointment->getEvent()?->getId();
-			if ($ctEventId > 0) {
+			$ctEvent= $ctEvents[ctwpsync_occurrence_key((int) $ctCalEntry->getId(), $ctCalEntry->getStartDate())] ?? null;
+			$mappedFlyerId= $ct_flyer_id != null ? (int) $ct_flyer_id : null;
+			$knownFlyerId= $ctEvents === null ? $mappedFlyerId : ($ctEvent['flyer'] ?? null);
+			if ($knownFlyerId !== null) {
 				$mappedFlyerStamp= $wp_flyer_id != null ? get_post_meta($wp_flyer_id, '_ctwpsync_ct_flyer_id', true) : '';
-				$flyerIsMapped= $ct_flyer_id != null && $wp_flyer_id != null && get_post($wp_flyer_id)
-					&& ($mappedFlyerStamp === '' || (string) $mappedFlyerStamp === (string) $ct_flyer_id);
-				$knownFlyerId= $flyerCache->flyerId($ctEventId);
-				// A known flyer that is not (or no longer) attached needs its file data again
-				$checkFiles= $flyerCache->needsCheck($ctEventId, $sDate->getTimestamp())
-					|| ($knownFlyerId !== null && !($flyerIsMapped && $knownFlyerId === (int) $ct_flyer_id));
+				$flyerIsMapped= $mappedFlyerId !== null && $wp_flyer_id != null && get_post($wp_flyer_id)
+					&& ($mappedFlyerStamp === '' || (string) $mappedFlyerStamp === (string) $mappedFlyerId);
 				$ctFile= null;
-				$filesFetched= false;
-				if ($checkFiles && !$rateLimited) {
+				if ($ctEvent !== null && !($flyerIsMapped && $knownFlyerId === $mappedFlyerId) && !$rateLimited) {
+					// New flyer: the download needs the full file data
 					try {
-						foreach (FileRequest::forEvent($ctEventId)->get() as $eventFile) {
-							if ($eventFile->getName() != null && str_contains(strtolower($eventFile->getName()), "flyer")) {
+						foreach (FileRequest::forEvent($ctEvent['event'])->get() as $eventFile) {
+							if ((int) $eventFile->getId() === $knownFlyerId) {
 								$ctFile= $eventFile;
 								break;
 							}
 						}
-						$filesFetched= true;
-						$knownFlyerId= $ctFile !== null ? (int) $ctFile->getId() : null;
-						$flyerCache->store($ctEventId, $knownFlyerId);
 					} catch (\CTApi\Exceptions\CTRequestException $e) {
-						logError("Failed to fetch files for event " . $ctEventId . ": " . $e->getMessage());
+						logError("Failed to fetch files for event " . $ctEvent['event'] . ": " . $e->getMessage());
+					}
+					if ($ctFile === null) {
+						$knownFlyerId= $mappedFlyerId; // keep the previous flyer until the new one can be read
 					}
 				}
-				if (!$filesFetched && !$flyerCache->isKnown($ctEventId)) {
-					// Files could not be read: keep the flyer the event already has
-					$knownFlyerId= $ct_flyer_id != null ? (int) $ct_flyer_id : null;
-				}
-				if ($knownFlyerId !== null && $flyerIsMapped && $knownFlyerId === (int) $ct_flyer_id) {
+				if ($knownFlyerId !== null && $flyerIsMapped && $knownFlyerId === $mappedFlyerId) {
 					logDebug("Flyer already attached, ct_flyer_id ". $ct_flyer_id . " and wp_flyer_id ".$wp_flyer_id);
 					// Backfill the CT-file-id stamp so future syncs of other
 					// events can find and reuse this single attachment.

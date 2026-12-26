@@ -38,22 +38,20 @@ function occurrence(int $id, string $day, array $extra = []): array {
 $list = ['data' => [
 	occurrence(13, '2027-01-03', [
 		'tags'     => [['id' => 5, 'name' => 'Jugend', 'color' => 'blue']],
-		'event'    => ['title' => 'Termin 13', 'domainType' => 'event', 'domainIdentifier' => '77', 'domainAttributes' => ['startDate' => '2027-01-03T09:00:00Z']],
 		'bookings' => [['base' => ['id' => 1, 'resource' => ['id' => 3, 'name' => 'Saal', 'resourceTypeId' => 4]], 'calculated' => []]],
 	]),
-	occurrence(13, '2027-01-10', ['tags' => [], 'event' => null, 'bookings' => []]),
+	occurrence(13, '2027-01-10', ['tags' => [], 'bookings' => []]),
 	occurrence(14, '2027-01-11'),
 ], 'meta' => ['count' => 3]];
 $mock = new MockHandler([new Response(200, [], json_encode($list))]); // a second request would throw
 ctwpsync_install_api_client(null, $mock);
-$r = ctwpsync_fetch_appointments([2, 3], '2027-01-01', '2027-01-31', ['event', 'bookings', 'tags']);
+$r = ctwpsync_fetch_appointments([2, 3], '2027-01-01', '2027-01-31', ['bookings', 'tags']);
 parse_str($mock->getLastRequest()->getUri()->getQuery(), $query);
 check('requests calendars, range and includes', $query['calendar_ids'] === ['2', '3'] && $query['from'] === '2027-01-01'
-	&& $query['to'] === '2027-01-31' && $query['include'] === ['event', 'bookings', 'tags'], $query);
+	&& $query['to'] === '2027-01-31' && $query['include'] === ['bookings', 'tags'], $query);
 check('own user agent, not the library one', $mock->getLastRequest()->getHeader('User-Agent') === [ctwpsync_user_agent()], $mock->getLastRequest()->getHeaders());
 check('one entry per occurrence with its own date', count($r) === 3 && $r[1]['appointment']->getStartDate() === '2027-01-10T09:00:00Z'
 	&& $r[0]['appointment']->getId() === '13' && $r[0]['appointment']->getCaption() === 'Termin 13' && $r[0]['appointment']->getCalendar()->getId() === '2');
-check('linked event', $r[0]['combined']->getEvent()->getId() === '77' && $r[1]['combined']->getEvent() === null && $r[2]['combined']->getEvent() === null);
 check('booked resource', $r[0]['combined']->getBookings()[0]->getResource()->getName() === 'Saal'
 	&& $r[0]['combined']->getBookings()[0]->getResource()->getResourceTypeId() === '4');
 check('tags without any further request', $r[0]['appointment']->getTags()[0]->getName() === 'Jugend'
@@ -62,13 +60,13 @@ check('tags without any further request', $r[0]['appointment']->getTags()[0]->ge
 $legacy = occurrence(15, '2027-01-12');
 unset($legacy['appointment']);
 ctwpsync_install_api_client(null, new MockHandler([new Response(200, [], json_encode(['data' => [$legacy]]))]));
-$r = ctwpsync_fetch_appointments([2], '2027-01-01', '2027-01-31', ['event']);
+$r = ctwpsync_fetch_appointments([2], '2027-01-01', '2027-01-31', []);
 check('legacy format without "appointment"', $r[0]['appointment']->getStartDate() === '2027-01-12T09:00:00Z');
 
 foreach (['<html>maintenance</html>', '{"meta":{}}'] as $body) {
 	ctwpsync_install_api_client(null, new MockHandler([new Response(200, [], $body)]));
 	try {
-		ctwpsync_fetch_appointments([2], '2027-01-01', '2027-01-31', ['event']);
+		ctwpsync_fetch_appointments([2], '2027-01-01', '2027-01-31', []);
 		check('unreadable answer is an error, not an empty calendar', false, $body);
 	} catch (RuntimeException $e) {
 		check('unreadable answer is an error, not an empty calendar', true);
@@ -90,26 +88,35 @@ $log = [];
 $mock = new MockHandler([new Response(429, ['Retry-After' => '1']), new Response(200, [], '{"data":[]}')]);
 ctwpsync_install_api_client(function (...$args) use (&$log) { $log[] = $args; }, $mock);
 $start = microtime(true);
-ctwpsync_fetch_appointments([2], '2027-01-01', '2027-01-31', ['event']);
+ctwpsync_fetch_appointments([2], '2027-01-01', '2027-01-31', []);
 check('client waits and repeats after a 429', microtime(true) - $start >= 0.9 && $mock->count() === 0 && $log === [['HTTP 429 (rate limited)', 429, 1, 0]], $log);
 
-// --- Flyer cache ------------------------------------------------------------
-$now = 1_800_000_000;
-$day = 86400;
-$c = new CtwpsyncFlyerCache([
-	1 => ['t' => $now - 3600, 'flyer' => 9], 2 => ['t' => $now - 3600, 'flyer' => null], 3 => ['t' => $now - 7 * 3600, 'flyer' => null],
-	4 => ['t' => $now - 3600, 'flyer' => null], 5 => ['t' => $now, 'flyer' => 1],
-], $now);
-check('unknown event is checked', $c->needsCheck(99, $now + 100 * $day));
-check('distant event checked an hour ago is not', !$c->needsCheck(1, $now + 100 * $day) && !$c->needsCheck(4, $now - 30 * $day));
-check('upcoming event is always checked', $c->needsCheck(2, $now + 3 * $day));
-check('distant event is checked again after 6 hours', $c->needsCheck(3, $now + 100 * $day));
-check('knows "no flyer" from "unknown"', $c->isKnown(2) && $c->flyerId(2) === null && !$c->isKnown(99) && $c->flyerId(1) === 9);
-$c->store(3, 12);
-check('stores the result', $c->export(false)[3] === ['t' => $now, 'flyer' => 12]);
-check('prunes events of earlier runs', array_keys($c->export(true)) === [1, 2, 3, 4], $c->export(true));
-$c = new CtwpsyncFlyerCache([1 => ['t' => $now, 'flyer' => null]], $now, true);
-check('"Sync Now" checks every event', $c->needsCheck(1, $now + 100 * $day));
+// --- Events and flyers ------------------------------------------------------
+$file = fn (string $id, string $name): array => ['title' => $name, 'domainType' => 'file', 'domainIdentifier' => $id];
+$mock = new MockHandler([new Response(200, [], json_encode(['data' => [
+	['id' => 77, 'appointmentId' => 13, 'startDate' => '2027-01-03T09:00:00Z', 'eventFiles' => [$file('1', 'Ablauf.pdf'), $file('3719', 'Mein_FLYER.pdf'), $file('3720', 'flyer2.pdf')]],
+	['id' => 78, 'appointmentId' => 13, 'startDate' => '2027-01-10T09:00:00Z', 'eventFiles' => []],
+	['id' => 79, 'appointmentId' => 20, 'startDate' => '2027-01-14T23:00:00Z', 'eventFiles' => [$file('5', 'flyer.pdf')]],
+	['id' => 80, 'appointmentId' => 21, 'startDate' => '2027-01-16T00:00:00Z'],
+	['id' => 81, 'appointmentId' => null, 'startDate' => '2027-01-16T00:00:00Z'],
+]]))]);
+ctwpsync_install_api_client(null, $mock);
+$e = ctwpsync_fetch_events('2027-01-01', '2027-01-31', new DateTimeZone('Europe/Zurich'));
+parse_str($mock->getLastRequest()->getUri()->getQuery(), $query);
+check('period includes running appointments and the last day', $query['from'] === '2026-12-01' && $query['to'] === '2027-02-01', $query);
+check('first file named flyer', $e[ctwpsync_occurrence_key(13, '2027-01-03T09:00:00Z')] === ['event' => 77, 'flyer' => 3719], $e);
+check('same time in another notation', isset($e[ctwpsync_occurrence_key(13, '2027-01-03T10:00:00+01:00')]));
+check('event without flyer, per occurrence', $e[ctwpsync_occurrence_key(13, '2027-01-10T09:00:00Z')] === ['event' => 78, 'flyer' => null]);
+check('no event for other occurrences', !isset($e[ctwpsync_occurrence_key(13, '2027-01-17T09:00:00Z')]));
+check('all-day appointments match by local date', ($e[ctwpsync_occurrence_key(20, '2027-01-15')]['flyer'] ?? null) === 5
+	&& isset($e[ctwpsync_occurrence_key(21, '2027-01-16')]) && !isset($e[ctwpsync_occurrence_key(20, '2027-01-14')]), $e);
+ctwpsync_install_api_client(null, new MockHandler([new Response(200, [], '<html>')]));
+try {
+	ctwpsync_fetch_events('2027-01-01', '2027-01-31', new DateTimeZone('UTC'));
+	check('unreadable event list is an error', false);
+} catch (\CTApi\Exceptions\CTRequestException $x) {
+	check('unreadable event list is an error', true);
+}
 
 echo $failures === 0 ? "\nAll tests passed\n" : "\n$failures test(s) failed\n";
 exit($failures === 0 ? 0 : 1);
