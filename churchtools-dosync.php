@@ -5,16 +5,10 @@ if (is_readable(__DIR__ . '/vendor/autoload.php')) {
 
 use CTApi\CTConfig;
 use CTApi\CTLog;
-use CTApi\CTClient;
 use CTApi\Models\Calendars\Appointment\Address;
 use CTApi\Models\Calendars\Appointment\Appointment;
-use CTApi\Models\Calendars\Appointment\AppointmentRequest;
-use CTApi\Models\Calendars\CombinedAppointment\CombinedAppointmentRequest;
 use CTApi\Models\Calendars\CombinedAppointment\CombinedAppointment;
 use CTApi\Models\Common\File\FileRequest;
-use GuzzleHttp\HandlerStack;
-use GuzzleHttp\Middleware;
-use Psr\Http\Message\ResponseInterface;
 
 // The churchtools-api library writes to fixed *.log paths inside its own
 // (web-accessible) vendor directory and offers no way to relocate them, so only
@@ -138,61 +132,19 @@ try {
     CTConfig::setApiKey($config->apiToken);
     CTConfig::validateConfig();
 
-    // ChurchTools enforces API rate limiting and answers HTTP 429 ("Too many
-    // requests") when a sync's burst of calls (paginated appointment fetches
-    // across several calendars) exceeds the limit. The churchtools-api library
-    // has no retry logic, so a single 429 aborts the whole sync — which is what
-    // silently stopped the cron sync. Install a Guzzle retry middleware that
-    // backs off and honours the Retry-After header, then register it as the
-    // library's shared client. The library sets http_errors=false, so a 429
-    // arrives here as a normal (fulfilled) response the decider can inspect.
-    $ctwpsync_maxRetries = 5;
-    $ctwpsync_retryStack = HandlerStack::create();
-    $ctwpsync_retryStack->push(Middleware::retry(
-        function (int $retries, $request, ?ResponseInterface $response = null, ?\Throwable $e = null) use ($ctwpsync_maxRetries): bool {
-            $status = $response?->getStatusCode();
-            $retryable = ($status === 429 || ($status !== null && $status >= 500))
-                || $e instanceof \GuzzleHttp\Exception\ConnectException;
-            if (!$retryable) {
-                return false; // success or a non-retryable error: stop
+    // The churchtools-api library has no retry logic and no timeouts, so a single 429
+    // ("Too many requests") would abort the whole sync and a hung server would block it.
+    $rateLimited = false; // ChurchTools refused requests even after waiting
+    ctwpsync_install_api_client(
+        function (string $reason, ?int $status, ?int $waitSeconds, int $retries) use (&$rateLimited): void {
+            if ($waitSeconds === null) {
+                $rateLimited = $rateLimited || $status === 429;
+                logError("ChurchTools API {$reason}: giving up after {$retries} retries");
+            } else {
+                logInfo("ChurchTools API {$reason}: retry " . ($retries + 1) . " in {$waitSeconds}s");
             }
-            // Describe the reason for the log (429/5xx status, or connection error).
-            $reason = $status !== null
-                ? "HTTP {$status}" . ($status === 429 ? ' (rate limited)' : '')
-                : 'connection error' . ($e ? ': ' . $e->getMessage() : '');
-            if ($retries >= $ctwpsync_maxRetries) {
-                logError("ChurchTools API {$reason}: giving up after {$ctwpsync_maxRetries} retries");
-                return false;
-            }
-            logInfo("ChurchTools API {$reason}: retry " . ($retries + 1) . "/{$ctwpsync_maxRetries} with backoff");
-            return true;
-        },
-        function (int $retries, ?ResponseInterface $response = null): int {
-            // Honour Retry-After (delta-seconds or HTTP-date) when present, but
-            // cap it so a large value cannot blow the 5-minute cron time limit.
-            $ms = (int) (1000 * (2 ** $retries)); // default exponential: 1,2,4,8,16s
-            if ($response && $response->hasHeader('Retry-After')) {
-                $retryAfter = $response->getHeaderLine('Retry-After');
-                $seconds = is_numeric($retryAfter)
-                    ? (int) $retryAfter
-                    : max(0, (int) strtotime($retryAfter) - time());
-                if ($seconds > 0) {
-                    $ms = min($seconds, 30) * 1000; // Guzzle expects milliseconds
-                }
-            }
-            logDebug("ChurchTools API backoff: waiting " . round($ms / 1000, 1) . "s before next retry");
-            return $ms;
         }
-    ));
-    // Bound every request so a hung ChurchTools server can never block the sync
-    // indefinitely (the library sets no timeout by default). base_uri, cookies
-    // and headers are still merged in per request from CTConfig::getRequestConfig().
-    CTClient::setClient(new CTClient([
-        'handler'         => $ctwpsync_retryStack,
-        'connect_timeout' => 10, // seconds to establish the TCP/TLS connection
-        'timeout'         => 30, // seconds for the whole request/response
-    ]));
-    logInfo("Installed ChurchTools API retry/backoff handler (max 5 retries, honours Retry-After) and per-request timeouts (connect 10s / total 30s)");
+    );
 
     // Get calendar and category mappings from config
     $calendars = $config->getCalendarIds();
@@ -214,23 +166,37 @@ try {
     $toDate = $config->getToDate();
     $resourcetype_for_categories = $config->resourceTypeForCategories;
     
-    $api = new CTClient();
+    // One request delivers all occurrences with everything the sync needs. Never fetch
+    // details per occurrence: ChurchTools complained about the resulting load.
+    $includes = ['event']; // for the flyer
+    if ($resourcetype_for_categories > 0) {
+        $includes[] = 'bookings';
+    }
+    if ($config->enableTagCategories) {
+        $includes[] = 'tags';
+    }
     logInfo("Searching calendar entries from {$fromDate} until {$toDate} in calendars [" . implode(",", $calendars) . "]");
     try {
-        $result = AppointmentRequest::forCalendars($calendars)
-            ->where('from', $fromDate)
-            ->where('to', $toDate)
-            ->get();
-    } catch (\CTApi\Exceptions\CTRequestException $e) {
-        logError("Failed to fetch appointments from ChurchTools: " . $e->getMessage());
-        throw $e;
+        $result = ctwpsync_fetch_appointments($calendars, $fromDate, $toDate, $includes);
     } catch (\CTApi\Exceptions\CTConnectException $e) {
         logError("Connection to ChurchTools failed: " . $e->getMessage());
         throw $e;
+    } catch (\CTApi\Exceptions\CTRequestException $e) {
+        logError("Failed to fetch appointments from ChurchTools: " . $e->getMessage());
+        throw $e;
     }
-    foreach ($result as $key => $ctCalEntry) {
-        // Refresh the execution-time budget per appointment. Each entry can make
-        // several API calls (combined appointment, files, image download), and on
+    logInfo("Found " . count($result) . " calendar entries");
+
+    // Known flyers per CT event; "Sync Now" checks the files of every event again.
+    $flyerCacheOption = get_option('ctwpsync_event_flyers');
+    $flyerCache = new CtwpsyncFlyerCache(
+        is_array($flyerCacheOption) && ($flyerCacheOption['url'] ?? '') === $config->url ? $flyerCacheOption['events'] : [],
+        time(),
+        doing_action('ctwpsync_single_sync_event')
+    );
+    foreach ($result as $entry) {
+        // Refresh the execution-time budget per appointment. An entry can need
+        // downloads (event files, flyer, image), and on
         // a large initial sync the accumulated time would otherwise blow the
         // 5-minute limit set above. (On Linux this counts CPU time only; on
         // Windows it is wall-clock, so this matters most there.)
@@ -239,8 +205,9 @@ try {
         // sync keeps the guard held; if the host kills the process, heartbeats
         // stop and the lease expires ~600s later, releasing the guard.
         set_transient('churchtools_wpcalendarsync_in_progress', $inProgressMarker, 600);
-        processCalendarEntry($ctCalEntry, $calendars_categories_mapping, $resourcetype_for_categories, $config);
+        processCalendarEntry($entry['appointment'], $entry['combined'], $calendars_categories_mapping, $resourcetype_for_categories, $config, $flyerCache, $rateLimited);
     }
+    update_option('ctwpsync_event_flyers', ['url' => $config->url, 'events' => $flyerCache->export(true)], false);
     // Now we will have to handle all wp events which are no longer visible
     // from CT (Either deleted or moved in another calendar)
     // But don't remove old entries
@@ -268,6 +235,10 @@ try {
     $errorMessage = $e->getMessage();
     logError($errorMessage);
     $hasError = true;
+    if (isset($flyerCache)) {
+        // Keep what was already checked, so the next cycle does not request it again
+        update_option('ctwpsync_event_flyers', ['url' => $config->url, 'events' => $flyerCache->export(false)], false);
+    }
     delete_transient('churchtools_wpcalendarsync_in_progress');
     // Record the failure so the dashboard can warn after several failed cycles.
     // Only real sync failures reach this catch; missing-configuration cases bail
@@ -289,15 +260,21 @@ logInfo("End sync cycle"); // each log line is timestamped by the logger
  * Process a single calendar entry from ct and create or update wp event
  *
  * @param Appointment $ctCalEntry a CT calendar entry to be analyzed and processed
+ * @param CombinedAppointment $combinedAppointment Linked event and resource bookings of the entry
  * @param array $calendars_categories_mapping Array with category for calendar mapping
  * @param int $resourcetype_for_categories Use this resource type for categories mapping
  * @param SyncConfig $config Sync configuration object
+ * @param CtwpsyncFlyerCache $flyerCache Known flyers per CT event
+ * @param bool $rateLimited Set once ChurchTools refuses requests: no more file requests in this run
  */
 function processCalendarEntry(
     Appointment $ctCalEntry,
+    CombinedAppointment $combinedAppointment,
     array $calendars_categories_mapping,
     int $resourcetype_for_categories,
-    SyncConfig $config
+    SyncConfig $config,
+    CtwpsyncFlyerCache $flyerCache,
+    bool &$rateLimited
 ): void {
     $isRepeating = $ctCalEntry->getRepeatId() !== "0";
 	global $wpdb;
@@ -458,71 +435,67 @@ function processCalendarEntry(
 				$wpdb->query('COMMIT');
 				return;
 			}
-			// Look into event and resources
-			$combinedAppointment = null;
-			try {
-				$combinedAppointment = CombinedAppointmentRequest::forAppointment($ctCalEntry->getCalendar()->getId(), $ctCalEntry->getId(), $sDate->format('Y-m-d'))->get();
-			} catch (\CTApi\Exceptions\CTRequestException $e) {
-				logError("Failed to fetch combined appointment for ct_id " . $ctCalEntry->getId() . ": " . $e->getMessage());
-			}
-			if ($combinedAppointment != null) {
-				logDebug("Found combined appointment");
-				$ctEvent= $combinedAppointment->getEvent();
-				if ($ctEvent != null) {
-					logDebug("Found associated event to appointment");
-					// Has associated event
-					$eventId= $ctEvent->getId();
-					if ($eventId != null ){
-						logDebug("Found ct event with ID ".$eventId);
-						$eventFiles = null;
-						try {
-							$eventFiles = FileRequest::forEvent($eventId)->get();
-						} catch (\CTApi\Exceptions\CTRequestException $e) {
-							logError("Failed to fetch files for event " . $eventId . ": " . $e->getMessage());
-						}
-						if ($eventFiles != null) {
-							foreach ($eventFiles as $ctFile) {
-								if ($ctFile->getName() != null && str_contains(strtolower($ctFile->getName()), "flyer")) {
-									logDebug("Found flyer to attach ".$ctFile->getId()." with name ". $ctFile->getName(). " fileURL: ".$ctFile->getFileUrl());
-									$mappedFlyerStamp= $wp_flyer_id != null ? get_post_meta($wp_flyer_id, '_ctwpsync_ct_flyer_id', true) : '';
-									if ($ctFile->getId() == $ct_flyer_id && $wp_flyer_id != null && get_post($wp_flyer_id)
-										&& ($mappedFlyerStamp === '' || (string) $mappedFlyerStamp === (string) $ctFile->getId())) {
-										// Already found and mapped
-										logDebug("Found flyer already attached ".$ctFile->getId()." ct_flyer_id ". $ct_flyer_id . " and wp_flyer_id ".$wp_flyer_id);
-										// Backfill the CT-file-id stamp so future syncs of other
-										// events can find and reuse this single attachment.
-										update_post_meta($wp_flyer_id, '_ctwpsync_ct_flyer_id', $ctFile->getId());
-										$event->post_content= addFlyerLink($event->post_content, $wp_flyer_id);
-									} else {
-										$newCTFlyerId= $ctFile->getId();
-										// Library-wide de-duplication: if this CT file was already
-										// imported (by any event / repeating occurrence), reuse that
-										// single shared attachment instead of sideloading a fresh copy
-										// (which media_handle_sideload would rename to flyer-1.pdf, ...).
-										$existingFlyer= get_attachment_id_by_ct_flyer_id($newCTFlyerId);
-										if ($existingFlyer) {
-											logDebug("Reusing existing flyer attachment ".$existingFlyer." for CT file id ".$newCTFlyerId.", skipping download");
-											$newWPFlyerId= $existingFlyer;
-											$event->post_content= addFlyerLink($event->post_content, $newWPFlyerId);
-										} else {
-											// Download from CT and add to media library
-											$newWPFlyerId= downloadFlyerToMediaLibrary($ctFile, $sDate->format('Y/m'));
-											if ($newWPFlyerId) {
-												// Stamp the CT file id for future reuse (see above).
-												update_post_meta($newWPFlyerId, '_ctwpsync_ct_flyer_id', $newCTFlyerId);
-												$event->post_content= addFlyerLink($event->post_content, $newWPFlyerId);
-											} else {
-												logError("Error in media wp upload");
-												// Don't record the new CT flyer id as synced, or the next
-												// sync would treat the previous flyer as the current one.
-												$newCTFlyerId= null;
-											}
-										}
-									}
-									// Only the first attachment with Flyer in the name
-									break;
-								}
+			// Flyer: the first file of the linked CT event with "flyer" in its name
+			$ctEventId= (int) $combinedAppointment->getEvent()?->getId();
+			if ($ctEventId > 0) {
+				$mappedFlyerStamp= $wp_flyer_id != null ? get_post_meta($wp_flyer_id, '_ctwpsync_ct_flyer_id', true) : '';
+				$flyerIsMapped= $ct_flyer_id != null && $wp_flyer_id != null && get_post($wp_flyer_id)
+					&& ($mappedFlyerStamp === '' || (string) $mappedFlyerStamp === (string) $ct_flyer_id);
+				$knownFlyerId= $flyerCache->flyerId($ctEventId);
+				// A known flyer that is not (or no longer) attached needs its file data again
+				$checkFiles= $flyerCache->needsCheck($ctEventId, $sDate->getTimestamp())
+					|| ($knownFlyerId !== null && !($flyerIsMapped && $knownFlyerId === (int) $ct_flyer_id));
+				$ctFile= null;
+				$filesFetched= false;
+				if ($checkFiles && !$rateLimited) {
+					try {
+						foreach (FileRequest::forEvent($ctEventId)->get() as $eventFile) {
+							if ($eventFile->getName() != null && str_contains(strtolower($eventFile->getName()), "flyer")) {
+								$ctFile= $eventFile;
+								break;
 							}
+						}
+						$filesFetched= true;
+						$knownFlyerId= $ctFile !== null ? (int) $ctFile->getId() : null;
+						$flyerCache->store($ctEventId, $knownFlyerId);
+					} catch (\CTApi\Exceptions\CTRequestException $e) {
+						logError("Failed to fetch files for event " . $ctEventId . ": " . $e->getMessage());
+					}
+				}
+				if (!$filesFetched && !$flyerCache->isKnown($ctEventId)) {
+					// Files could not be read: keep the flyer the event already has
+					$knownFlyerId= $ct_flyer_id != null ? (int) $ct_flyer_id : null;
+				}
+				if ($knownFlyerId !== null && $flyerIsMapped && $knownFlyerId === (int) $ct_flyer_id) {
+					logDebug("Flyer already attached, ct_flyer_id ". $ct_flyer_id . " and wp_flyer_id ".$wp_flyer_id);
+					// Backfill the CT-file-id stamp so future syncs of other
+					// events can find and reuse this single attachment.
+					update_post_meta($wp_flyer_id, '_ctwpsync_ct_flyer_id', $knownFlyerId);
+					$event->post_content= addFlyerLink($event->post_content, $wp_flyer_id);
+				} elseif ($ctFile !== null) {
+					logDebug("Found flyer to attach ".$ctFile->getId()." with name ". $ctFile->getName(). " fileURL: ".$ctFile->getFileUrl());
+					$newCTFlyerId= $ctFile->getId();
+					// Library-wide de-duplication: if this CT file was already
+					// imported (by any event / repeating occurrence), reuse that
+					// single shared attachment instead of sideloading a fresh copy
+					// (which media_handle_sideload would rename to flyer-1.pdf, ...).
+					$existingFlyer= get_attachment_id_by_ct_flyer_id($newCTFlyerId);
+					if ($existingFlyer) {
+						logDebug("Reusing existing flyer attachment ".$existingFlyer." for CT file id ".$newCTFlyerId.", skipping download");
+						$newWPFlyerId= $existingFlyer;
+						$event->post_content= addFlyerLink($event->post_content, $newWPFlyerId);
+					} else {
+						// Download from CT and add to media library
+						$newWPFlyerId= downloadFlyerToMediaLibrary($ctFile, $sDate->format('Y/m'));
+						if ($newWPFlyerId) {
+							// Stamp the CT file id for future reuse (see above).
+							update_post_meta($newWPFlyerId, '_ctwpsync_ct_flyer_id', $newCTFlyerId);
+							$event->post_content= addFlyerLink($event->post_content, $newWPFlyerId);
+						} else {
+							logError("Error in media wp upload");
+							// Don't record the new CT flyer id as synced, or the next
+							// sync would treat the previous flyer as the current one.
+							$newCTFlyerId= null;
 						}
 					}
 				}
@@ -936,7 +909,7 @@ function updateEventCategories(
         // logDebug("Got combined appointment ".serialize($combinedAppointment));
         if ($combinedAppointment != null ) {
             // Now process the resource bookings (if any)
-            $allBookings= $combinedAppointment->getBookings();
+            $allBookings= $combinedAppointment->getBookings() ?? [];
             foreach ($allBookings as $key => $booking) {
                 $thisResource= $booking->getResource();
                 if ($thisResource->getResourceTypeId() == $resourcetype_for_categories) {

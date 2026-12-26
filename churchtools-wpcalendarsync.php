@@ -10,7 +10,7 @@
  * Plugin Name:       Churchtools WP Calendarsync
  * Plugin URI:        https://github.com/a-schild/churchtools-wp-calendarsync
  * Description:       Churchtools wordpress calendar sync to events manager, requires "Events Manager" plugin. The sync is scheduled every hour to update WP events from churchtool.
- * Version:           1.7.1
+ * Version:           1.8.0
  * Author:            André Schild
  * Author URI:        https://github.com/a-schild/churchtools-wp-calendarsync/
  * License:           GPLv2 or later
@@ -30,6 +30,7 @@ require_once plugin_dir_path(__FILE__) . 'includes/Logger.php';
 require_once plugin_dir_path(__FILE__) . 'includes/SyncConfig.php';
 require_once plugin_dir_path(__FILE__) . 'includes/DescriptionFormatter.php';
 require_once plugin_dir_path(__FILE__) . 'includes/LocationDedupe.php';
+require_once plugin_dir_path(__FILE__) . 'includes/ChurchToolsApi.php';
 
 /**
  * Check if Events Manager plugin is active
@@ -270,7 +271,7 @@ function ctwpsync_add_settings_link(array $links): array {
  * Start at version 1.0.0 and use SemVer - https://semver.org
  * Rename this for your plugin and update it as you release new versions.
  */
-define( 'CTWPSYNC_VERSION', '1.7.1' );
+define( 'CTWPSYNC_VERSION', '1.8.0' );
 
 function ctwpsync_setup_menu(): void {
 	add_options_page('ChurchTools Calendar Importer', 'ChurchTools Calsync', 'manage_options', 'churchtools-wpcalendarsync', 'ctwpsync_dashboard');
@@ -2226,6 +2227,7 @@ function ctwpsync_validate_connection_callback(): void {
 	try {
 		// Configure ChurchTools API
 		ctwpsync_configure_library_logging();
+		ctwpsync_install_api_client();
 		\CTApi\CTConfig::setApiURL($url);
 		\CTApi\CTConfig::setApiKey($token);
 		\CTApi\CTConfig::validateConfig();
@@ -2307,6 +2309,7 @@ function ctwpsync_get_calendars_callback(): void {
 	try {
 		// Configure ChurchTools API
 		ctwpsync_configure_library_logging();
+		ctwpsync_install_api_client();
 		\CTApi\CTConfig::setApiURL($url);
 		\CTApi\CTConfig::setApiKey($token);
 
@@ -2388,6 +2391,7 @@ function ctwpsync_get_resource_types_callback(): void {
 	try {
 		// Configure ChurchTools API
 		ctwpsync_configure_library_logging();
+		ctwpsync_install_api_client();
 		\CTApi\CTConfig::setApiURL($url);
 		\CTApi\CTConfig::setApiKey($token);
 

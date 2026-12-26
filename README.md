@@ -20,7 +20,7 @@ https://de.wordpress.org/plugins/events-manager/
   or optionally just referenced to churchtool
 - Support for all-day events
 - Sync window is specified by n days in the past and m days in the future
-- Uses the modern REST api of churchtools
+- Uses the modern REST api of churchtools, with only a few requests per sync
 - Background sync every 57 minutes, plus a "Sync Now" button and a status
   display showing the last sync time and duration; a "Reset sync lock"
   button releases a sync that was killed by the server (e.g. a time limit)
@@ -94,6 +94,8 @@ event manager, the church tool sync process will not touch these.
   in hierarchical way in wordpress
   - The sync process only looks at the category name for matching
 - The wp-cron job runs every 57 minutes
+  - Flyers of events more than two weeks ahead are only checked every 6 hours,
+    "Sync Now" checks all of them
   - If you wish to trigger it manually, you can install this plugin
     https://wordpress.org/plugins/wp-crontrol/
   - You can also see who is associated with the cron job, and will
